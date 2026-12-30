@@ -42,13 +42,14 @@ export class Run {
     const dt = Math.max(0,t-this.time)
     this.time += dt
     this.position = this.transport?this.transport():this.position+dt*Math.min(6.8,this.speed+this.score*this.ramp)
-    for(const [id,hold] of this.holds) if(this.position+1e-9>=hold.end) this.holds.delete(id)
     if(this.position > this.tiles[0].row+4-head) this.lose()
   }
   lose(){this.state='lost'; this.holds.clear()}
   release(id:number,t:number){
     this.advance(t)
-    if(this.holds.has(id)) this.lose()
+    const hold=this.holds.get(id)
+    this.holds.delete(id)
+    if(hold && this.position+1e-9<hold.end) this.lose()
   }
   tap(id:number,lane:number,y:number,t:number){
     this.advance(t)

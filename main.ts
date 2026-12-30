@@ -233,7 +233,7 @@ function move(e:PointerEvent){
   const hold=run.holds.get(e.pointerId)
   if(hold){
     const {x,y}=point(e)
-    hold.x=Math.min(hold.lane+.95,Math.max(hold.lane+.05,x))
+    hold.x=x
     hold.y=y
   }
 }
@@ -317,16 +317,16 @@ function draw(){
       ring(x+a/2,y+b/2,a*.22)
     }
   }
-  for(const {lane,row,start,end,x,y} of run.holds.values()){
-    const p=(run.position-start)/(end-start)
+  for(const {lane,row,x,y} of run.holds.values()){
     const top=(head+run.position-row-1)*b
     const radius=a*.22
-    const cx=Math.max(lane*a+radius+4,Math.min((lane+1)*a-radius-4,x*a))
-    const cy=Math.max(radius+5,Math.min(h-radius-5,y*b))
-    const bottom=Math.max(top+2*b,cy+radius+5)
-    box(lane*a,top,a,bottom-top,'#020713')
-    box(lane*a,bottom-(bottom-top)*p,a,(bottom-top)*p,'#165bde')
-    box(cx-2,top,4,cy-top,'#8accff')
+    const cx=x*a,cy=y*b
+    const bottom=top+2*b
+    const edge=Math.max(top,Math.min(bottom,cy))
+    box(lane*a,top,a,edge-top,'#020713')
+    box(lane*a,edge,a,bottom-edge,'#165bde')
+    if(edge>top) box(lane*a+a/2-2,top,4,edge-top,'#8accff')
+    box(cx-radius,cy-2,2*radius,4,'#a7e7ff')
     ring(cx,cy,radius)
   }
   if(run.state==='lost' && savedRun!==run){

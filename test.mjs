@@ -94,3 +94,15 @@ test('exact boundary releases tolerate floating point error',()=>{
   r.release(5,t+1/6.3)
   assert.equal(r.state,'live')
 })
+
+test('scrolling never moves or dismisses a held contact',()=>{
+  const r=new Run(0,3,0)
+  for(let i=0;i<4;i++){r.advance(i/3);tap(r)}
+  const contact=r.holds.get(1)
+  contact.x=0.01
+  contact.y=2.41
+  r.advance(1.6)
+  assert.deepEqual([r.holds.get(1).x,r.holds.get(1).y],[0.01,2.41])
+  r.release(1,1.6)
+  assert.equal(r.holds.size,0)
+})

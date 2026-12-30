@@ -53,8 +53,13 @@ jobs:
           "$(dirname "$tools")/zipalign" -P 16 -f 4 app-release-unsigned.apk aligned.apk
           "$tools" sign --ks "$key" --ks-type PKCS12 --ks-key-alias ivory --ks-pass env:PASS --out IvoryRush.apk aligned.apk
           "$tools" verify --print-certs IvoryRush.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed
+          path: IvoryRush.apk
+          retention-days: 1
       - name: Publish APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.2.$GITHUB_RUN_NUMBER" IvoryRush.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Ivory Rush 0.2.$GITHUB_RUN_NUMBER" --notes "Choose a song, tap Play, then tap START. Set speed and audio delay under Tune. Keep holding blue trails until they disappear. Use Play again after a miss. Open music folder indexes local songs. Imported tracks use detected tempo."
+          gh release create "v0.2.$GITHUB_RUN_NUMBER" IvoryRush.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Ivory Rush 0.2.$GITHUB_RUN_NUMBER" --notes "The ring and fill follow the held finger until release."

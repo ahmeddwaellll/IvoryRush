@@ -47,19 +47,19 @@ var styles := {}
 var score_text := "0"
 var wash := GradientTexture2D.new()
 
+var analysis := Thread.new()
+var track_index := {}
+var cached_art := []
+var latency := 0.0
+var suspended_at := 0
+
 func request_refresh():
-	if not Engine.has_singleton("AndroidRuntime"):
-		return
-	var runtime = Engine.get_singleton("AndroidRuntime")
-	var activity = runtime.getActivity()
-	if activity == null:
-		return
-	var version = JavaClassWrapper.wrap("android.os.Build$VERSION")
-	if version != null and version.SDK_INT >= 35:
-		var hz := maxf(120.0, DisplayServer.screen_get_refresh_rate())
-		var request := func():
-			activity.getWindow().getDecorView().setRequestedFrameRate(hz)
-		activity.runOnUiThread(runtime.createRunnableFromGodotCallable(request))
+	if plugin!=null:
+		plugin.refresh()
+
+func _exit_tree():
+	if analysis.is_started():
+		analysis.wait_to_finish()
 
 func _ready():
 	add_child(music)
@@ -102,7 +102,21 @@ func tone(n:int) -> AudioStreamWAV:
 	return sample
 
 func _process(delta):
-	if plugin!=null:
+	if analysis.is_started() and not analysis.is_alive():
+		var result:Dictionary=analysis.wait_to_finish()
+		busy=false
+		if result.is_empty():
+			message="Cannot decode this MP3."
+			queue_redraw()
+		else:
+			music.stream=result.stream
+			phase=result.phase
+			interval=result.interval
+			tracks[loading].level="%.0f BPM"%(60/interval)
+			message=""
+			begin(loading)
+		loading=-1
+	if plugin!=null and screen=="menu" and not analysis.is_started():
 		var reply:String=plugin.poll()
 		if reply!="": receive(JSON.parse_string(reply))
 	var viewport_size := get_viewport_rect().size
@@ -119,11 +133,11 @@ func _process(delta):
 			var sound = pending.pop_front()
 			sound.voice.play()
 		if selected>=3:
-			clock+=delta
-			if not music.playing and clock>=settings[2]/1000.0:
+			if not music.playing and clock==0:
+				clock=1
 				music.play()
 			if music.playing:
-				var elapsed:=music.get_playback_position()+AudioServer.get_time_since_last_mix()-AudioServer.get_output_latency()
+				var elapsed:float=music.get_playback_position()+AudioServer.get_time_since_last_mix()-latency-settings[2]/1000.0
 				pos=maxf(pos,(elapsed-phase)/interval)
 		else:
 			pos += delta*minf(6.8,settings[0]+score*settings[1]/100.0)
@@ -362,6 +376,7 @@ func change(next:String):
 func pause_game():
 	if paused: return
 	if running:
+		suspended_at=Time.get_ticks_msec()
 		music.stream_paused=true
 		paused=true
 		holds.clear()
@@ -371,6 +386,7 @@ func back():
 	if screen=="play":
 		pause_game()
 	elif screen=="pause":
+		for sound in pending: sound.at+=Time.get_ticks_msec()-suspended_at
 		paused=false
 		music.stream_paused=false
 		change("play")
@@ -404,6 +420,7 @@ func start(i:int):
 
 func begin(i:int):
 	home()
+	latency=AudioServer.get_output_latency()
 	selected=i
 	var colors = tracks[i].colors
 	wash.gradient.colors=PackedColorArray([Color(colors[0]).lightened(.55),Color(colors[1]).lightened(.62)])
@@ -424,8 +441,7 @@ func cover(i:int,at:Vector2,d:float):
 		draw_texture_rect(tracks[i].art,Rect2(at,Vector2(d,d)),false)
 		return
 	if i>=3 and plugin!=null and not tracks[i].has("requested"):
-		tracks[i].requested=true
-		plugin.thumbnail(tracks[i].uri)
+		if plugin.thumbnail(tracks[i].uri): tracks[i].requested=true
 	var pair = tracks[i].colors
 	pill(Rect2(at,Vector2(d,d)),Color(pair[1]),13)
 	var center:=at+Vector2.ONE*d*.5
@@ -557,46 +573,56 @@ func set_cover(i:int,data:Dictionary):
 	if data.has("cover"):
 		var image:=Image.new()
 		if image.load_jpg_from_buffer(Marshalls.base64_to_raw(data.cover))==OK:
+			cached_art.erase(i)
+			cached_art.append(i)
+			if cached_art.size()>40:
+				var evicted:int=cached_art.pop_front()
+				tracks[evicted].erase("art")
+				tracks[evicted].erase("requested")
 			tracks[i].art=ImageTexture.create_from_image(image)
 			image.resize(2,1,Image.INTERPOLATE_LANCZOS)
 			tracks[i].colors=[image.get_pixel(0,0).to_html(false),image.get_pixel(1,0).to_html(false)]
 
 func receive(data:Dictionary):
 	if data.has("thumbnail"):
-		for i in range(3,tracks.size()):
-			if tracks[i].uri==data.thumbnail:
-				set_cover(i,data)
-				queue_redraw()
-				break
+		if track_index.has(data.thumbnail):
+			set_cover(track_index[data.thumbnail],data)
+			queue_redraw()
 		return
 	busy=false
 	message=""
 	queue_redraw()
 	if data.has("items"):
-		tracks.resize(3)
-		scroll=0
+		if data.get("first",true):
+			tracks.resize(3)
+			track_index.clear()
+			cached_art.clear()
+			scroll=0
 		for item in data.items:
 			if str(item.name).get_extension().to_lower()!="mp3":continue
+			track_index[item.id]=tracks.size()
 			tracks.append({"name":str(item.name).get_basename(),"id":str(item.id).sha256_text(),"uri":item.id,"level":"Local","colors":PAIRS[str(item.name).hash()%3]})
-		message="%d MP3 tracks" % (tracks.size()-3)
+		var count:=tracks.size()-3
+		message=("Scanning: %d MP3 tracks" if data.get("more",false) else "%d MP3 tracks")%count
+		if count==0: message="No MP3 files found. Choose another folder."
 	elif data.has("path") and loading>=3:
-		var stream=AudioStreamMP3.load_from_file(data.path)
-		if stream==null:
-			message="Could not decode this MP3."
-			return
-		music.stream=stream
 		set_cover(loading,data)
-		estimate(stream)
-		tracks[loading].level="%.0f BPM"%(60/interval)
-		begin(loading)
+		message="Finding the beat..."
+		busy=analysis.start(analyze_file.bind(data.path,AudioServer.get_mix_rate()),Thread.PRIORITY_LOW)==OK
+		if not busy: message="Could not start audio analysis. Try again."
+	elif data.has("denied"):
+		message="No access. Open folder and allow reading."
 		loading=-1
 	elif data.has("error"):
-		message="Could not read music. Pick a local folder."
+		message="Cannot read music. Pick a local folder."
+		loading=-1
 
-func estimate(stream:AudioStreamMP3):
+static func analyze_file(path:String,rate:float)->Dictionary:
+	var stream=AudioStreamMP3.load_from_file(path)
+	if stream==null:return {}
 	var audio:=stream.instantiate_playback()
 	audio.start()
-	var block:=int(AudioServer.get_mix_rate()/100)
+	var block:=int(rate/100)
 	var flux:=PackedFloat32Array()
 	var previous:=0.0
 	for i in mini(2400,int(stream.get_length()*100)):
@@ -617,12 +643,12 @@ func estimate(stream:AudioStreamMP3):
 			period=lag
 			strength=weight
 	strength=0
-	phase=0
-	var step:=block/AudioServer.get_mix_rate()
-	interval=period*step
+	var beat_phase:=0.0
+	var step:=block/rate
 	for i in period:
 		var weight:=0.0
 		for j in range(i,flux.size(),period): weight+=flux[j]
 		if weight>strength:
-			phase=i*step
+			beat_phase=i*step
 			strength=weight
+	return {"stream":stream,"phase":beat_phase,"interval":period*step}

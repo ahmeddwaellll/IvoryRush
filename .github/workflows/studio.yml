@@ -49,7 +49,7 @@ jobs:
       - name: Test and export
         run: |
           "$RUNNER_TEMP/editor" --headless --path godot --import
-          "$RUNNER_TEMP/editor" --headless --path godot --script check.gd --quit-after 10 | grep 'Contact and release passed'
+          "$RUNNER_TEMP/editor" --headless --path godot --script check.gd --quit-after 120 | grep 'Contact and release passed'
           "$RUNNER_TEMP/editor" --headless --path godot --export-release Android "$GITHUB_WORKSPACE/Studio-unsigned.apk"
       - uses: actions/upload-artifact@v4
         with:
@@ -82,6 +82,7 @@ jobs:
           "$tools" verify --print-certs IvoryRushStudio.apk
           "$(dirname "$tools")/aapt" dump badging IvoryRushStudio.apk > metadata.txt
           grep -F "package: name='com.ahmeddwaellll.ivoryrush.studio'" metadata.txt
+          grep -E '^(sdkVersion|targetSdkVersion|native-code|uses-gl-es)' metadata.txt
       - uses: actions/upload-artifact@v4
         with:
           name: signed

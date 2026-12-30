@@ -43,12 +43,12 @@ jobs:
           name: unsigned
           path: Studio-unsigned.apk
           if-no-files-found: error
-          retention-days: 1
-  release:
+          retention-days: 7
+  sign:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -73,9 +73,4 @@ jobs:
         with:
           name: signed
           path: IvoryRushStudio.apk
-          retention-days: 1
-      - name: Publish APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "studio-v1.1.0" IvoryRushStudio.apk --prerelease --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Ivory Rush Studio 1.1.0" --notes "Smoother key edges, high-refresh rendering, touch-anchored holds and new release effects."
+          retention-days: 7

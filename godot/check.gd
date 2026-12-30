@@ -7,6 +7,7 @@ func run_check():
 	var stage = load("res://Stage.tscn").instantiate()
 	root.add_child(stage)
 	stage.set_process(false)
+	stage.settings=[3.0,1.2,0.0]
 	stage.press(0,stage.play_area().get_center())
 	assert(stage.score==1)
 	for i in range(1,4):
@@ -27,7 +28,7 @@ func run_check():
 	assert(stage.hits.back().release and stage.hits.back().point==drag.position)
 	await process_frame
 	assert(stage.holds.is_empty() and stage.running)
-	stage._process(0.24)
+	stage._process(0.34)
 	assert(stage.hits.is_empty())
 	for hz in [60,90,120,144]:
 		stage.pos=4.0

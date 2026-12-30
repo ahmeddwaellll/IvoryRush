@@ -87,6 +87,15 @@ public class StudioMusic extends GodotPlugin {
             try{read(tracks.get(id));}catch(Exception e){error();}
         });
     }
+    @UsedByGodot public void thumbnail(String id){
+        worker.execute(()->{
+            try {
+                JSONObject data=new JSONObject().put("thumbnail",id);
+                extract(tracks.get(id),data);
+                results.add(data.toString());
+            } catch(Exception ignored){}
+        });
+    }
     private void read(Uri uri)throws Exception{
         File file=new File(context.getCacheDir(),"studio.mp3");
         try(InputStream in=context.getContentResolver().openInputStream(uri);
@@ -100,10 +109,13 @@ public class StudioMusic extends GodotPlugin {
             }
         }
         JSONObject data=new JSONObject().put("path",file.getAbsolutePath());
+        try{extract(Uri.fromFile(file),data);}catch(Exception ignored){}
+        results.add(data.toString());
+    }
+    private void extract(Uri uri,JSONObject data)throws Exception{
         MediaMetadataRetriever meta=new MediaMetadataRetriever();
         try {
-            meta.setDataSource(file.getAbsolutePath());
-            String duration=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            meta.setDataSource(context,uri);
 
             byte[] art=meta.getEmbeddedPicture();
             if(art!=null){
@@ -121,6 +133,5 @@ public class StudioMusic extends GodotPlugin {
                 }
             }
         } finally {try{meta.release();}catch(Exception ignored){}}
-        results.add(data.toString());
     }
 }

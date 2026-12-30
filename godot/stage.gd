@@ -423,6 +423,9 @@ func cover(i:int,at:Vector2,d:float):
 	if tracks[i].has("art"):
 		draw_texture_rect(tracks[i].art,Rect2(at,Vector2(d,d)),false)
 		return
+	if i>=3 and plugin!=null and not tracks[i].has("requested"):
+		tracks[i].requested=true
+		plugin.thumbnail(tracks[i].uri)
 	var pair = tracks[i].colors
 	pill(Rect2(at,Vector2(d,d)),Color(pair[1]),13)
 	var center:=at+Vector2.ONE*d*.5
@@ -550,7 +553,22 @@ func choose_folder():
 		plugin.choose()
 	queue_redraw()
 
+func set_cover(i:int,data:Dictionary):
+	if data.has("cover"):
+		var image:=Image.new()
+		if image.load_jpg_from_buffer(Marshalls.base64_to_raw(data.cover))==OK:
+			tracks[i].art=ImageTexture.create_from_image(image)
+			image.resize(2,1,Image.INTERPOLATE_LANCZOS)
+			tracks[i].colors=[image.get_pixel(0,0).to_html(false),image.get_pixel(1,0).to_html(false)]
+
 func receive(data:Dictionary):
+	if data.has("thumbnail"):
+		for i in range(3,tracks.size()):
+			if tracks[i].uri==data.thumbnail:
+				set_cover(i,data)
+				queue_redraw()
+				break
+		return
 	busy=false
 	message=""
 	queue_redraw()
@@ -567,12 +585,7 @@ func receive(data:Dictionary):
 			message="Could not decode this MP3."
 			return
 		music.stream=stream
-		if data.has("cover"):
-			var image:=Image.new()
-			if image.load_jpg_from_buffer(Marshalls.base64_to_raw(data.cover))==OK:
-				tracks[loading].art=ImageTexture.create_from_image(image)
-				image.resize(2,1,Image.INTERPOLATE_LANCZOS)
-				tracks[loading].colors=[image.get_pixel(0,0).to_html(false),image.get_pixel(1,0).to_html(false)]
+		set_cover(loading,data)
 		estimate(stream)
 		tracks[loading].level="%.0f BPM"%(60/interval)
 		begin(loading)

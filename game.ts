@@ -1,29 +1,45 @@
 export const tune = [64,71,68,73,71,66,69,68, 61,68,76,75,71,68,66,63,
   64,68,71,78,76,73,69,71, 68,64,66,73,71,63,66,64]
 
+export const songs=[
+  {name:'Morning Glass',notes:tune,period:8,colors:['#a4d7f6','#c5c6ef','#f2bdd6']},
+  {name:'Blue Current',notes:[57,64,69,72,71,64,67,62,59,66,74,71,67,62,64,60,
+    57,60,64,71,76,72,67,69,65,62,59,67,64,62,60,55],period:6,colors:['#a1e3dc','#a6ccff','#d5c0ed']},
+  {name:'Midnight Rush',notes:[63,70,75,78,73,66,70,61,63,71,78,82,80,75,71,66,
+    68,75,71,78,73,70,66,61,58,65,68,73,70,65,61,58],period:5,colors:['#b8bdfa','#f7bfd2','#fed7b1']}
+]
+export const head=2.32
 export class Run {
   state: 'ready'|'live'|'lost' = 'ready'
   score = 0
   position = 0
   time = 0
-  hold?: {id:number, end:number, lane:number, start:number}
+  hold?: {id:number, end:number, lane:number, start:number,x:number,y:number}
   tiles = [{lane:1, row:0, long:false}]
-  constructor(){ this.fill() }
+  song:number
+  speed:number
+  ramp:number
+  constructor(song=0,speed=3,ramp=.012){
+    this.song=song
+    this.speed=speed
+    this.ramp=ramp
+    this.fill()
+  }
   fill(){
     while(this.tiles.length < 9){
       const last = this.tiles.at(-1)!
       const index = this.score + this.tiles.length
       this.tiles.push({lane:(last.lane+1+Math.floor(Math.random()*3))%4,
-        row:last.row+(last.long?2:1), long:index%8===5})
+        row:last.row+(last.long?2:1), long:index%songs[this.song].period===3})
     }
   }
   advance(t:number){
     if(this.state !== 'live') return
     const dt = Math.max(0,t-this.time)
     this.time += dt
-    this.position += dt*Math.min(6.8,2.45+this.score*.042)
+    this.position += dt*Math.min(6.8,this.speed+this.score*this.ramp)
     if(this.hold && this.position >= this.hold.end) this.hold=undefined
-    if(this.position > this.tiles[0].row+1.95) this.lose()
+    if(this.position > this.tiles[0].row+4-head) this.lose()
   }
   lose(){this.state='lost'; this.hold=undefined}
   release(id:number,t:number){
@@ -34,15 +50,16 @@ export class Run {
     this.advance(t)
     if(this.state==='lost') return
     const tile=this.tiles[0]
-    const top=3.05+this.position-tile.row
+    const top=head+this.position-tile.row
     if(tile.lane!==lane || y<top-.08 || y>top+1.08){
       if(this.state==='live') this.lose()
       return
     }
     this.state='live'
     this.time=t
-    if(tile.long) this.hold={id,lane,start:this.position,end:this.position+1.05}
-    const note=tune[this.score++%tune.length]
+    if(tile.long) this.hold={id,lane,start:this.position,end:this.position+1,x:lane+.5,y}
+    const notes=songs[this.song].notes
+    const note=notes[this.score++%notes.length]
     this.tiles.shift()
     this.fill()
     return note

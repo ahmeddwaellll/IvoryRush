@@ -5,6 +5,7 @@ run/main_scene="res://Stage.tscn"
 boot_splash/bg_color=Color(0.043,0.067,0.145,1)
 boot_splash/show_image=false
 [display]
+window/vsync/vsync_mode=1
 window/size/viewport_width=400
 window/size/viewport_height=860
 window/stretch/mode="canvas_items"

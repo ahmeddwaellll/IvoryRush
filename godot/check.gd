@@ -14,6 +14,7 @@ func run_check():
 		stage.press(i,Vector2((stage.LANES[i]+0.5)*stage.size.x/4,stage.size.y*0.7))
 	var fixed:Vector2 = stage.holds[3].point
 	stage._process(0.18)
+	await process_frame
 	assert(stage.holds[3].point==fixed)
 	var drag := InputEventScreenDrag.new()
 	drag.index=3
@@ -21,9 +22,24 @@ func run_check():
 	stage._input(drag)
 	stage._process(0.2)
 	assert(stage.holds[3].point==drag.position)
+	await process_frame
 	stage.lift(3)
+	assert(stage.hits.back().release and stage.hits.back().point==drag.position)
+	await process_frame
 	assert(stage.holds.is_empty() and stage.running)
+	stage._process(0.24)
+	assert(stage.hits.is_empty())
+	for hz in [60,90,120,144]:
+		stage.pos=4.0
+		for frame in range(hz/2):
+			stage._process(1.0/hz)
+		assert(is_equal_approx(stage.pos,5.524))
 	stage.press(5,Vector2.ZERO)
 	assert(stage.ended)
+	for voice in stage.voices:
+		voice.stop()
+	OS.delay_msec(180)
+	stage.queue_free()
+	await process_frame
 	print("Contact and release passed")
 	quit()

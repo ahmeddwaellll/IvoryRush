@@ -78,4 +78,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "studio-1.$GITHUB_RUN_NUMBER" IvoryRushStudio.apk --prerelease --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Ivory Rush Studio" --notes "Separate Android playtest. Morning Glass, four lanes, touch-anchored holds."
+          gh release create "studio-v1.1.0" IvoryRushStudio.apk --prerelease --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Ivory Rush Studio 1.1.0" --notes "Smoother key edges, high-refresh rendering, touch-anchored holds and new release effects."

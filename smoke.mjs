@@ -10,6 +10,9 @@ try {
     return route.fulfill({path:'dist'+(path==='/'?'/index.html':path)})
   })
   await page.addInitScript(()=>{
+    window.AudioContext=class extends AudioContext {
+      constructor(...args){super(...args);window.context=this}
+    }
     window.labels=[]
     const draw=CanvasRenderingContext2D.prototype.fillText
     CanvasRenderingContext2D.prototype.fillText=function(...args){
@@ -27,11 +30,13 @@ try {
   await page.waitForFunction(()=>window.labels.includes('START'))
   await page.touchscreen.tap(135,550)
   await page.waitForFunction(()=>window.labels.includes('1'))
+  await page.waitForFunction(()=>window.context.currentTime>0.05,null,{timeout:3000})
   await page.touchscreen.tap(135,770)
   await page.waitForFunction(()=>window.labels.includes('Tap anywhere to retry'))
+  await page.evaluate(()=>window.labels=[])
   await page.touchscreen.tap(20,450)
   await page.waitForFunction(()=>window.tones===8)
-  await page.waitForFunction(()=>window.labels.filter(s=>s==='Score  1').length>3)
+  await page.waitForFunction(()=>window.labels.includes('Score  1'),null,{timeout:3000})
   assert.deepEqual(errors,[])
   console.log('Touch, audio triggers, failure and restart passed')
 } finally {await browser.close()}

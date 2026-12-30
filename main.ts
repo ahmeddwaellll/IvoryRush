@@ -5,6 +5,17 @@ const c=canvas.getContext('2d',{alpha:false})!
 let w=0,h=0,run=new Run(), audio:AudioContext|undefined
 let last=-1,hit=0, failure=-1
 const blue='#135bff', ink='#101522', paper='#f7f9ff'
+let offset=0, usingAudio=false
+function clock(){
+  const now=performance.now()/1000
+  if(audio?.state==='running'){
+    if(!usingAudio) offset=now-audio.currentTime
+    usingAudio=true
+    return audio.currentTime+offset
+  }
+  usingAudio=false
+  return now
+}
 function resize(){
   w=canvas.clientWidth
   h=canvas.clientHeight
@@ -34,7 +45,7 @@ canvas.onpointerdown=e=>{
   canvas.setPointerCapture(e.pointerId)
   audio??=new AudioContext({latencyHint:'interactive'})
   if(audio.state!=='running') void audio.resume()
-  const t=audio.currentTime
+  const t=clock()
   const restart=run.state==='lost'
   if(restart) run=new Run()
   const lane=restart?1:Math.floor(e.clientX*4/w)
@@ -46,7 +57,10 @@ canvas.onpointerdown=e=>{
     failure=-1
   }else failure=lane
 }
-canvas.onpointerup=canvas.onpointercancel=e=>run.release(e.pointerId,audio?.currentTime??0)
+canvas.onpointerup=canvas.onpointercancel=e=>{
+  if(audio?.state==='suspended') void audio.resume()
+  run.release(e.pointerId,clock())
+}
 document.onvisibilitychange=()=>{
   if(document.hidden && run.state==='live') run.lose()
 }
@@ -63,7 +77,7 @@ function label(s:string,x:number,y:number,size:number,color:string){
   c.fillText(s,x,y)
 }
 function draw(){
-  const t=audio?.currentTime??0
+  const t=clock()
   run.advance(t)
   const a=w/4,b=h/5
   box(0,0,w,h,paper)

@@ -37,6 +37,20 @@ try {
   await page.touchscreen.tap(20,450)
   await page.waitForFunction(()=>window.tones===8)
   await page.waitForFunction(()=>window.labels.includes('Score  1'),null,{timeout:3000})
+  for(const name of ['Blue Current','Midnight Rush','Morning Glass']){
+    await page.click('#tune')
+    await page.selectOption('select',{label:name})
+    await page.locator('input').nth(0).fill('4')
+    await page.locator('input').nth(1).fill('0')
+    await page.locator('input').nth(2).fill('45')
+    await page.click('#apply')
+    await page.reload()
+    await page.waitForFunction(n=>window.labels.includes(n),name)
+    assert.equal(await page.evaluate(()=>localStorage.tuning.split(',').slice(1).join(',')),'4,0,45')
+    await page.touchscreen.tap(135,550)
+    await page.waitForFunction(()=>window.tones===4)
+    await page.waitForFunction(()=>window.labels.includes('Score  1'),null,{timeout:3000})
+  }
   assert.deepEqual(errors,[])
   console.log('Touch, audio triggers, failure and restart passed')
 } finally {await browser.close()}

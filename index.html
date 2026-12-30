@@ -5,5 +5,26 @@
 <style>
 body{margin:0;background:#f7f9ff;overflow:hidden;overscroll-behavior:none}
 canvas{display:block;width:100vw;height:100dvh;touch-action:none;user-select:none}
+button,select,dialog{font:600 16px system-ui;border:0;border-radius:16px;color:#101522;background:white}
+button,select{padding:13px 18px}
+#tune{position:fixed;bottom:calc(6% + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);box-shadow:0 5px 20px #18235033}
+dialog{width:min(78vw,350px);padding:24px;max-height:78dvh}
+dialog::backdrop{background:#08132b99}
+h2{margin:0 0 16px}
+select,input{width:100%;margin:6px 0 14px;accent-color:#135bff}
+select{background:#eff4ff}
+input{height:32px}
+output{float:right;color:#1348bf}
+footer{display:flex;justify-content:space-between}
+#apply{background:#135bff;color:white}
 </style></head><body><canvas aria-label="Ivory Rush. Tap the lowest tile first."></canvas>
+<button id="tune">Tune &amp; songs</button>
+<dialog aria-label="Playtest settings">
+<h2>Playtest settings</h2>
+<label>Practice song<select></select></label>
+<label>Starting speed <output></output><input type="range" min="1" max="6" step=".1" value="3"></label>
+<label>Acceleration <output></output><input type="range" min="0" max="4" step=".1" value="1.2"></label>
+<label>Audio delay <output></output><input type="range" min="0" max="200" step="5" value="0"></label>
+<footer><button id="defaults">Reset</button><button id="apply">Apply</button></footer>
+</dialog>
 <script type="module" src="/main.ts"></script></body></html>

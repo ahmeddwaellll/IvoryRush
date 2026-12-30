@@ -37,11 +37,52 @@ function resize(){
   c.setTransform(scale,0,0,scale,0,0)
   palette()
 }
+const tune=document.querySelector<HTMLButtonElement>('#tune')!
+const panel=document.querySelector('dialog')!
+const song=document.querySelector('select')!
+songs.forEach(s=>song.add(new Option(s.name)))
+const sliders=Array.from(document.querySelectorAll('input'))
+const outputs=document.querySelectorAll('output')
+let delay=0
+function update(){
+  const [speed,ramp,ms]=sliders.map(s=>s.value)
+  outputs[0].value=speed+' rows/s'
+  outputs[1].value='+'+ramp+' rows/s per 100'
+  outputs[2].value=ms+' ms'
+}
+function load(){
+  const saved=localStorage.getItem('tuning')?.split(',')
+  song.selectedIndex=Number(saved?.[0]??0)
+  sliders.forEach((s,i)=>s.value=saved?.[i+1]??s.defaultValue)
+  update()
+}
+function apply(){
+  const [speed,ramp,ms]=sliders.map(s=>s.valueAsNumber)
+  delay=ms/1000
+  run=new Run(song.selectedIndex,speed,ramp/100)
+  stage=0
+  hits.length=0
+  failure=-1
+  palette()
+}
+tune.onclick=()=>{load();panel.showModal()}
+panel.oninput=update
+document.querySelector<HTMLButtonElement>('#defaults')!.onclick=()=>{
+  sliders.forEach(s=>s.value=s.defaultValue)
+  update()
+}
+document.querySelector<HTMLButtonElement>('#apply')!.onclick=()=>{
+  localStorage.setItem('tuning',[song.selectedIndex,...sliders.map(s=>s.value)].join(','))
+  apply()
+  panel.close()
+}
+load()
+apply()
 resize()
 window.addEventListener('resize',resize)
 
 function sound(a:AudioContext,n:number){
-  const t=a.currentTime
+  const t=a.currentTime+delay
   for(const [partial,volume,decay] of [[1,.23,.42],[2,.085,.19],[3.004,.038,.1],[5.01,.02,.055]]){
     const o=a.createOscillator(),g=a.createGain()
     o.frequency.value=440*2**((n-69)/12)*partial
@@ -63,12 +104,13 @@ canvas.onpointerdown=e=>{
   const restart=run.state==='lost'
   if(restart) reset()
   const tile=run.tiles[0]
-  const lane=restart?1:Math.floor(e.clientX*4/w)
-  const note=run.tap(e.pointerId,lane,restart?head+.5:e.clientY*4/h,t)
+  const {x,y}=point(e)
+  const lane=restart?1:Math.floor(x)
+  const note=run.tap(e.pointerId,lane,restart?head+.5:y,t)
   if(note!==undefined){
     sound(audio,note)
     if(tile.long) move(e)
-    else hits.push({lane,row:tile.row,t,x:restart?1.5:e.clientX*4/w,y:restart?head+.5:e.clientY*4/h})
+    else hits.push({lane,row:tile.row,t,x:restart?1.5:x,y:restart?head+.5:y})
     if(run.score%100===0){stage++;changed=t}
     failure=-1
   }else failure=lane
@@ -79,11 +121,17 @@ function reset(){
   hits.length=0
   failure=-1
 }
+function point(e:PointerEvent){
+  const rect=canvas.getBoundingClientRect()
+  return {x:Math.max(0,Math.min(3.999,(e.clientX-rect.left)*4/rect.width)),
+    y:Math.max(0,Math.min(4,(e.clientY-rect.top)*4/rect.height))}
+}
 function move(e:PointerEvent){
   const hold=run.hold
   if(hold && e.pointerId===hold.id){
-    hold.x=e.clientX*4/w
-    hold.y=e.clientY*4/h
+    const {x,y}=point(e)
+    hold.x=Math.min(hold.lane+.95,Math.max(hold.lane+.05,x))
+    hold.y=y
   }
 }
 canvas.onpointermove=move
@@ -176,10 +224,11 @@ function draw(){
   c.textBaseline='middle'
   c.strokeText(String(run.score),w/2,h*.098)
   label(String(run.score),w/2,h*.098,size,blue)
+  if(tune.hidden!==(run.state==='live')) tune.hidden=run.state==='live'
   if(run.state!=='live'){
     const lost=run.state==='lost'
     box(0,h*.31,w,h*.18,ink)
-    label(lost?'Score  '+run.score:'IVORY RUSH',w/2,h*.38,w*.08,'white')
+    label(lost?'Score  '+run.score:songs[run.song].name,w/2,h*.38,w*.08,'white')
     label(lost?'Tap anywhere to retry':'Tap START, then the lowest tile',w/2,h*.44,w*.04,'#b5ceff')
   }
   requestAnimationFrame(draw)

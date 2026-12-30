@@ -43,3 +43,18 @@ test('invalid taps, misses, early hold release',()=>{
     assert.equal(r.tap(1,1,2.82,3),undefined)
   }
 })
+
+test('upper trail accepts touch and completes after one row at fixed speed',()=>{
+  const r=new Run(1,4,0)
+  for(let i=0;i<3;i++){
+    tap(r)
+    r.advance(r.time+.25)
+  }
+  assert.ok(r.tiles[0].long)
+  assert.ok(r.tap(7,r.tiles[0].lane,1.5,r.time))
+  r.release(8,r.time+.2)
+  assert.ok(r.hold)
+  r.release(7,1)
+  assert.equal(r.state,'live')
+  assert.equal(r.hold,undefined)
+})

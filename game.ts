@@ -51,7 +51,7 @@ export class Run {
     if(this.state==='lost') return
     const tile=this.tiles[0]
     const top=head+this.position-tile.row
-    if(tile.lane!==lane || y<top-.08 || y>top+1.08){
+    if(tile.lane!==lane || y<top-(tile.long?1:0)-.08 || y>top+1.08){
       if(this.state==='live') this.lose()
       return
     }

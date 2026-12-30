@@ -30,6 +30,9 @@ public class StudioMusic extends GodotPlugin {
     private final Semaphore slots=new Semaphore(12);
     private volatile int generation;
 
+    @UsedByGodot public float density(){
+        return context.getResources().getDisplayMetrics().density;
+    }
     @UsedByGodot public void refresh(){
         Activity activity=getActivity();
         if(activity==null)return;

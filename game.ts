@@ -14,7 +14,7 @@ export class Run {
   score = 0
   position = 0
   time = 0
-  hold?: {id:number, end:number, lane:number, row:number,start:number,x:number,y:number}
+  holds=new Map<number,{id:number, end:number, lane:number, row:number,start:number,x:number,y:number}>()
   tiles = [{lane:1, row:0, long:false}]
   song:number
   transport?:()=>number
@@ -42,13 +42,13 @@ export class Run {
     const dt = Math.max(0,t-this.time)
     this.time += dt
     this.position = this.transport?this.transport():this.position+dt*Math.min(6.8,this.speed+this.score*this.ramp)
-    if(this.hold && this.position >= this.hold.end) this.hold=undefined
+    for(const [id,hold] of this.holds) if(this.position+1e-9>=hold.end) this.holds.delete(id)
     if(this.position > this.tiles[0].row+4-head) this.lose()
   }
-  lose(){this.state='lost'; this.hold=undefined}
+  lose(){this.state='lost'; this.holds.clear()}
   release(id:number,t:number){
     this.advance(t)
-    if(this.hold?.id===id) this.lose()
+    if(this.holds.has(id)) this.lose()
   }
   tap(id:number,lane:number,y:number,t:number){
     this.advance(t)
@@ -61,7 +61,7 @@ export class Run {
     }
     this.state='live'
     this.time=Math.max(this.time,t)
-    if(tile.long) this.hold={id,lane,row:tile.row,start:this.position,end:this.position+1,x:lane+.5,y}
+    if(tile.long) this.holds.set(id,{id,lane,row:tile.row,start:this.position,end:this.position+1,x:lane+.5,y})
     const notes=songs[this.song].notes
     const note=notes[this.score++%notes.length]
     this.tiles.shift()

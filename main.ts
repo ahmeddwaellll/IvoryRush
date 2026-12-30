@@ -230,8 +230,8 @@ function point(e:PointerEvent){
     y:Math.max(0,Math.min(4,(e.clientY-rect.top)*4/rect.height))}
 }
 function move(e:PointerEvent){
-  const hold=run.hold
-  if(hold && e.pointerId===hold.id){
+  const hold=run.holds.get(e.pointerId)
+  if(hold){
     const {x,y}=point(e)
     hold.x=Math.min(hold.lane+.95,Math.max(hold.lane+.05,x))
     hold.y=y
@@ -317,8 +317,7 @@ function draw(){
       ring(x+a/2,y+b/2,a*.22)
     }
   }
-  if(run.hold){
-    const {lane,row,start,end,x,y}=run.hold
+  for(const {lane,row,start,end,x,y} of run.holds.values()){
     const p=(run.position-start)/(end-start)
     const top=(head+run.position-row-1)*b
     const radius=a*.22

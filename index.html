@@ -17,11 +17,33 @@ input{height:32px}
 output{float:right;color:#1348bf}
 footer{display:flex;justify-content:space-between}
 #apply{background:#135bff;color:white}
+main{position:fixed;inset:0;overflow:auto;background:linear-gradient(155deg,#c6e6ff,#e3e2ff 60%,#f8ddea);font:16px system-ui;color:#10214a}
+section{max-width:430px;margin:auto;padding:calc(6dvh + env(safe-area-inset-top)) 5vw 36px}
+header,article,aside{display:flex;justify-content:space-between;align-items:center}
+header{font-size:13px;font-weight:700;color:#395093}
+h1{font-size:clamp(38px,12vw,58px);letter-spacing:-.065em;margin:5dvh 0 0}
+h1 span{color:#164fec}
+p{margin:4px 0 24px;color:#435679}
+article{background:#ffffffdc;padding:18px 14px;margin:12px 0;border-radius:20px;box-shadow:0 6px 22px #3038790a;gap:10px}
+article button{background:#174ff2;color:white;border-radius:28px}
+article b{font-size:17px}
+small{display:block;margin:4px 0;color:#455778}
+aside{justify-content:center;font-size:13px;color:#435679;margin-top:20px}
+.stars{color:#7786a4;letter-spacing:3px;font-size:20px;line-height:1.2}
+.stars span{color:#d28700}
+i{width:7px;height:52px;border-radius:5px;flex:none}
+article div{flex:1}
 </style></head><body><canvas aria-label="Ivory Rush. Tap the lowest tile first."></canvas>
-<button id="tune">Tune &amp; songs</button>
+<button id="tune">Songs</button>
+<main><section>
+<header>v%VITE_VERSION% <button id="settings">Tune</button></header>
+<h1>Ivory <span>Rush</span></h1><p>Choose a song</p>
+<nav></nav>
+<aside>Earn stars at 25, 50 and 100 points</aside>
+</section></main>
 <dialog aria-label="Playtest settings">
 <h2>Playtest settings</h2>
-<label>Practice song<select></select></label>
+<select hidden></select>
 <label>Starting speed <output></output><input type="range" min="1" max="6" step=".1" value="3"></label>
 <label>Acceleration <output></output><input type="range" min="0" max="4" step=".1" value="1.2"></label>
 <label>Audio delay <output></output><input type="range" min="0" max="200" step="5" value="0"></label>

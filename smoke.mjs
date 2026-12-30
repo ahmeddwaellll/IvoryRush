@@ -27,6 +27,7 @@ try {
     }
   })
   await page.goto('https://localhost/')
+  await page.locator('article button').first().click()
   await page.waitForFunction(()=>window.labels.includes('START'))
   await page.touchscreen.tap(135,550)
   await page.waitForFunction(()=>window.labels.includes('1'))
@@ -39,12 +40,14 @@ try {
   await page.waitForFunction(()=>window.labels.includes('Score  1'),null,{timeout:3000})
   for(const name of ['Blue Current','Midnight Rush','Morning Glass']){
     await page.click('#tune')
-    await page.selectOption('select',{label:name})
+    assert.equal(await page.locator('article').count(),3)
+    await page.click('#settings')
     await page.locator('input').nth(0).fill('4')
     await page.locator('input').nth(1).fill('0')
     await page.locator('input').nth(2).fill('45')
     await page.click('#apply')
     await page.reload()
+    await page.locator("article").filter({hasText:name}).getByRole("button").click()
     await page.waitForFunction(n=>window.labels.includes(n),name)
     assert.equal(await page.evaluate(()=>localStorage.tuning.split(',').slice(1).join(',')),'4,0,45')
     await page.touchscreen.tap(135,550)

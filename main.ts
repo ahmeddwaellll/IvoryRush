@@ -65,7 +65,31 @@ function apply(){
   failure=-1
   palette()
 }
-tune.onclick=()=>{load();panel.showModal()}
+const home=document.querySelector('main')!
+const list=document.querySelector('nav')!
+function library(){
+  home.hidden=false
+  list.replaceChildren()
+  songs.forEach(({name,colors},i)=>{
+    const best=Number(localStorage.getItem('best:'+name))
+    const count=[25,50,100].filter(n=>best>=n).length
+    const row=document.createElement('article')
+    row.innerHTML=`<i style="background:linear-gradient(${colors.join(',')})"></i>
+      <div><b>${name}</b><small>${['Easy','Medium','Hard'][i]} &middot; Best ${best}</small>
+      <div class="stars" aria-label="${count} of 3 stars"><span>${'&#9733;'.repeat(count)}</span>${'&#9734;'.repeat(3-count)}</div></div>
+      <button>Play</button>`
+    row.querySelector('button')!.onclick=()=>{
+      load()
+      song.selectedIndex=i
+      apply()
+      home.hidden=true
+    }
+    list.append(row)
+  })
+}
+library()
+tune.onclick=library
+document.querySelector<HTMLButtonElement>('#settings')!.onclick=()=>{load();panel.showModal()}
 panel.oninput=update
 document.querySelector<HTMLButtonElement>('#defaults')!.onclick=()=>{
   sliders.forEach(s=>s.value=s.defaultValue)
@@ -168,7 +192,9 @@ function ring(x:number,y:number,r:number){
   c.fillStyle='white'
   c.fill()
 }
+let savedRun:Run|undefined
 function draw(){
+  if(!home.hidden){requestAnimationFrame(draw);return}
   const t=clock()
   run.advance(t)
   const a=w/4,b=h/4
@@ -214,6 +240,11 @@ function draw(){
     box(lane*a,top+b*(1-p),a,b*p,'#287aff')
     box(x*a-2,top,4,b,'#bfeaff')
     ring(x*a,y*b,a*.24)
+  }
+  if(run.state==='lost' && savedRun!==run){
+    savedRun=run
+    const key='best:'+songs[run.song].name
+    if(run.score>Number(localStorage.getItem(key))) localStorage.setItem(key,String(run.score))
   }
   if(run.state==='lost') box((failure<0?run.tiles[0].lane:failure)*a,0,a,h,'#ff354e66')
   const size=Math.min(w*.14,54)

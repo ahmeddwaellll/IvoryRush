@@ -26,7 +26,16 @@ jobs:
           chmod +x "$RUNNER_TEMP/editor"
           dir="$HOME/.local/share/godot/export_templates/4.5.1.stable"
           mkdir -p "$dir" "$HOME/.config/godot"
-          unzip -jq templates.zip templates/android_release.apk templates/android_debug.apk -d "$dir"
+          unzip -jq templates.zip templates/android_release.apk templates/android_debug.apk templates/android_source.zip -d "$dir"
+          mkdir -p godot/android/build
+          unzip -q "$dir/android_source.zip" -d godot/android/build
+          echo 4.5.1.stable > godot/android/.build_version
+          touch godot/android/build/.gdignore
+          chmod +x godot/android/build/gradlew
+          mkdir -p godot/android/build/src/studio
+          cp godot/StudioMusic.java godot/android/build/src/studio/
+          sed -i '/<\/application>/i <meta-data android:name="org.godotengine.plugin.v2.StudioMusic" android:value="studio.StudioMusic" />' godot/android/build/AndroidManifest.xml
+          grep StudioMusic godot/android/build/AndroidManifest.xml
           cat > "$HOME/.config/godot/editor_settings-4.5.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
           [resource]

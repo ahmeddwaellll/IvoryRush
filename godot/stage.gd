@@ -25,6 +25,14 @@ var settings := [3.0,1.2,0.0]
 var pending := []
 var paused := false
 var message := ""
+var plugin
+var busy := false
+var loading := -1
+var music := AudioStreamPlayer.new()
+var interval := 0.5
+var phase := 0.0
+var clock := 0.0
+var completed := false
 var size := Vector2(400,860)
 var running := false
 var ended := false
@@ -54,6 +62,11 @@ func request_refresh():
 		activity.runOnUiThread(runtime.createRunnableFromGodotCallable(request))
 
 func _ready():
+	add_child(music)
+	music.finished.connect(track_finished)
+	if Engine.has_singleton("StudioMusic"):
+		plugin=Engine.get_singleton("StudioMusic")
+		plugin.restore()
 	Engine.max_fps = 0
 	request_refresh()
 	Input.use_accumulated_input = false
@@ -89,6 +102,9 @@ func tone(n:int) -> AudioStreamWAV:
 	return sample
 
 func _process(delta):
+	if plugin!=null:
+		var reply:String=plugin.poll()
+		if reply!="": receive(JSON.parse_string(reply))
 	var viewport_size := get_viewport_rect().size
 	var redraw := fade > 0
 	fade = maxf(0,fade-delta)
@@ -102,7 +118,15 @@ func _process(delta):
 		while not pending.is_empty() and pending[0].at <= Time.get_ticks_msec():
 			var sound = pending.pop_front()
 			sound.voice.play()
-		pos += delta*minf(6.8,settings[0]+score*settings[1]/100.0)
+		if selected>=3:
+			clock+=delta
+			if not music.playing and clock>=settings[2]/1000.0:
+				music.play()
+			if music.playing:
+				var elapsed:=music.get_playback_position()+AudioServer.get_time_since_last_mix()-AudioServer.get_output_latency()
+				pos=maxf(pos,(elapsed-phase)/interval)
+		else:
+			pos += delta*minf(6.8,settings[0]+score*settings[1]/100.0)
 		if HEAD+pos-row > 4:
 			finish()
 	for i in range(hits.size()-1,-1,-1):
@@ -111,7 +135,13 @@ func _process(delta):
 			hits.remove_at(i)
 	queue_redraw()
 
+func track_finished():
+	if running and selected>=3:
+		completed=true
+		finish()
+
 func finish():
+	music.stop()
 	var id:String = tracks[selected].id
 	config.set_value("best",id,maxi(score,best(selected)))
 	save()
@@ -185,12 +215,13 @@ func press(id:int,p:Vector2):
 	if score > 0 and (int(p.x*4/size.x)!=lane or offset < (-1.08 if long_key else -0.08) or offset>1.08):
 		finish()
 		return
-	var voice:AudioStreamPlayer = voices[score%8]
-	voice.stream = sounds[TUNES[selected%3][score%32]]
-	if settings[2] == 0:
-		voice.play()
-	else:
-		pending.append({"voice":voice,"at":Time.get_ticks_msec()+settings[2]})
+	if selected<3:
+		var voice:AudioStreamPlayer = voices[score%8]
+		voice.stream = sounds[TUNES[selected%3][score%32]]
+		if settings[2] == 0:
+			voice.play()
+		else:
+			pending.append({"voice":voice,"at":Time.get_ticks_msec()+settings[2]})
 	if long_key:
 		holds[id] = {"lane":lane,"row":row,"point":p,"until":pos+1}
 	else:
@@ -331,6 +362,7 @@ func change(next:String):
 func pause_game():
 	if paused: return
 	if running:
+		music.stream_paused=true
 		paused=true
 		holds.clear()
 		change("pause")
@@ -340,6 +372,7 @@ func back():
 		pause_game()
 	elif screen=="pause":
 		paused=false
+		music.stream_paused=false
 		change("play")
 	elif screen=="menu":
 		get_tree().quit()
@@ -347,6 +380,10 @@ func back():
 		home()
 
 func home():
+	music.stop()
+	music.stream_paused=false
+	clock=0.0
+	completed=false
 	running=false
 	paused=false
 	pending.clear()
@@ -355,6 +392,17 @@ func home():
 	change("menu")
 
 func start(i:int):
+	if busy:return
+	if i>=3 and not (screen=="over" and selected==i):
+		loading=i
+		busy=true
+		message="Reading audio and cover..."
+		queue_redraw()
+		plugin.prepare(tracks[i].uri)
+		return
+	begin(i)
+
+func begin(i:int):
 	home()
 	selected=i
 	var colors = tracks[i].colors
@@ -372,6 +420,9 @@ func stars(x:float,y:float,n:int,r:float):
 		draw_colored_polygon(points,Color("ffda80") if n>=[25,50,100][i] else Color("475576"))
 
 func cover(i:int,at:Vector2,d:float):
+	if tracks[i].has("art"):
+		draw_texture_rect(tracks[i].art,Rect2(at,Vector2(d,d)),false)
+		return
 	var pair = tracks[i].colors
 	pill(Rect2(at,Vector2(d,d)),Color(pair[1]),13)
 	var center:=at+Vector2.ONE*d*.5
@@ -423,6 +474,7 @@ func draw_menu():
 	put("<  Back",24,64,17,MINT)
 	if screen=="settings":
 		put("Settings",24,150,36)
+		put("Speed controls apply to piano tracks.",25,181,13,SKY)
 		for i in 3:
 			var y:=220+i*115
 			put(["Starting speed","Acceleration","Audio delay"][i],25,y,17)
@@ -436,7 +488,7 @@ func draw_menu():
 		return
 	cover(selected,Vector2(w*.5-58,h*.16),116)
 	text_at(tracks[selected].name.left(24),h*.16+154,20,SKY)
-	text_at("Paused" if paused else "Game over",h*.49,34,Color.WHITE)
+	text_at("Paused" if paused else ("Complete" if completed else "Game over"),h*.49,34,Color.WHITE)
 	text_at(str(score),h*.59,60,MINT)
 	stars(w*.5-42,h*.64,score,16)
 	text_at("Best  "+str(best(selected)),h*.7,16,SKY)
@@ -474,6 +526,7 @@ func adjust(x:float):
 	queue_redraw()
 
 func activate(p:Vector2):
+	if busy:return
 	if screen=="menu":
 		if p.y<95 and p.x>size.x-135: change("settings")
 		elif p.y>=162 and p.y<=210: choose_folder()
@@ -489,5 +542,74 @@ func activate(p:Vector2):
 		else:start(selected)
 
 func choose_folder():
-	message="Select a folder on Android"
+	if plugin==null:
+		message="Folder access requires Android."
+	else:
+		busy=true
+		message="Scanning MP3 files..."
+		plugin.choose()
 	queue_redraw()
+
+func receive(data:Dictionary):
+	busy=false
+	message=""
+	queue_redraw()
+	if data.has("items"):
+		tracks.resize(3)
+		scroll=0
+		for item in data.items:
+			if str(item.name).get_extension().to_lower()!="mp3":continue
+			tracks.append({"name":str(item.name).get_basename(),"id":str(item.id).sha256_text(),"uri":item.id,"level":"Local","colors":PAIRS[str(item.name).hash()%3]})
+		message="%d MP3 tracks" % (tracks.size()-3)
+	elif data.has("path") and loading>=3:
+		var stream=AudioStreamMP3.load_from_file(data.path)
+		if stream==null:
+			message="Could not decode this MP3."
+			return
+		music.stream=stream
+		if data.has("cover"):
+			var image:=Image.new()
+			if image.load_jpg_from_buffer(Marshalls.base64_to_raw(data.cover))==OK:
+				tracks[loading].art=ImageTexture.create_from_image(image)
+				image.resize(2,1,Image.INTERPOLATE_LANCZOS)
+				tracks[loading].colors=[image.get_pixel(0,0).to_html(false),image.get_pixel(1,0).to_html(false)]
+		estimate(stream)
+		tracks[loading].level="%.0f BPM"%(60/interval)
+		begin(loading)
+		loading=-1
+	elif data.has("error"):
+		message="Could not read music. Pick a local folder."
+
+func estimate(stream:AudioStreamMP3):
+	var audio:=stream.instantiate_playback()
+	audio.start()
+	var block:=int(AudioServer.get_mix_rate()/100)
+	var flux:=PackedFloat32Array()
+	var previous:=0.0
+	for i in mini(2400,int(stream.get_length()*100)):
+		var frames:=audio.mix_audio(1.0,block)
+		var energy:=0.0
+		for j in range(0,frames.size(),8):
+			energy+=absf(frames[j].x)
+		flux.append(maxf(0,energy-previous))
+		previous=energy
+	audio.stop()
+	var period:=50
+	var strength:=0.0
+	for lag in range(32,86):
+		var weight:=0.0
+		for j in range(lag,flux.size()):
+			weight+=flux[j]*flux[j-lag]
+		if weight>strength:
+			period=lag
+			strength=weight
+	strength=0
+	phase=0
+	var step:=block/AudioServer.get_mix_rate()
+	interval=period*step
+	for i in period:
+		var weight:=0.0
+		for j in range(i,flux.size(),period): weight+=flux[j]
+		if weight>strength:
+			phase=i*step
+			strength=weight

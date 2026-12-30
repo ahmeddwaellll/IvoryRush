@@ -63,9 +63,9 @@ public class StudioMusic extends GodotPlugin {
         context=godot.getActivity().getApplicationContext();
     }
     @Override public String getPluginName(){return "StudioMusic";}
-    @UsedByGodot public String poll(){
+    @UsedByGodot public String poll(boolean waitingForTrack){
         String value=results.poll();
-        if(value==null)value=pages.poll();
+        if(value==null && !waitingForTrack)value=pages.poll();
         if(value==null)value=images.poll();
         return value==null?"":value;
     }
@@ -85,7 +85,7 @@ public class StudioMusic extends GodotPlugin {
     }
     @Override public void onMainActivityResult(int request,int code,Intent data){
         if(request!=7192)return;
-        if(code!=Activity.RESULT_OK||data==null){denied();return;}
+        if(code!=Activity.RESULT_OK||data==null){results.add("{\"cancelled\":true}");return;}
         try{
             Uri root=data.getData();
             context.getContentResolver().takePersistableUriPermission(root,Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -139,8 +139,13 @@ public class StudioMusic extends GodotPlugin {
                 }
             }
             if(batch==generation)pages.put(new JSONObject().put("items",items).put("first",first).toString());
-        } catch(SecurityException e){denied();}
-        catch(Exception e){if(batch==generation)error();}
+        } catch(Exception e){
+            if(batch==generation){
+                pages.clear();
+                if(e instanceof SecurityException)denied();
+                else error();
+            }
+        }
     }
     @UsedByGodot public void prepare(String id){
         worker.execute(()->{
@@ -166,7 +171,10 @@ public class StudioMusic extends GodotPlugin {
             long total=0;
             for(int n;(n=in.read(chunk))!=-1;){
                 total+=n;
-                if(total>96L*1024*1024)throw new IOException();
+                if(total>96L*1024*1024){
+                    results.add("{\"oversize\":true}");
+                    return;
+                }
                 out.write(chunk,0,n);
             }
         }

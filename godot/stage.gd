@@ -117,7 +117,7 @@ func _process(delta):
 			begin(loading)
 		loading=-1
 	if plugin!=null and screen=="menu" and not analysis.is_started():
-		var reply:String=plugin.poll()
+		var reply:String=plugin.poll(loading>=3)
 		if reply!="": receive(JSON.parse_string(reply))
 	var viewport_size := get_viewport_rect().size
 	var redraw := fade > 0
@@ -156,6 +156,7 @@ func track_finished():
 
 func finish():
 	music.stop()
+	pending.clear()
 	var id:String = tracks[selected].id
 	config.set_value("best",id,maxi(score,best(selected)))
 	save()
@@ -397,6 +398,7 @@ func back():
 
 func home():
 	music.stop()
+	music.stream=null
 	music.stream_paused=false
 	clock=0.0
 	completed=false
@@ -419,7 +421,9 @@ func start(i:int):
 	begin(i)
 
 func begin(i:int):
+	var keep=music.stream if i>=3 else null
 	home()
+	music.stream=keep
 	latency=AudioServer.get_output_latency()
 	selected=i
 	var colors = tracks[i].colors
@@ -609,7 +613,14 @@ func receive(data:Dictionary):
 		set_cover(loading,data)
 		message="Finding the beat..."
 		busy=analysis.start(analyze_file.bind(data.path,AudioServer.get_mix_rate()),Thread.PRIORITY_LOW)==OK
-		if not busy: message="Could not start audio analysis. Try again."
+		if not busy:
+			loading=-1
+			message="Could not analyze track. Try again."
+	elif data.has("cancelled"):
+		message="Folder not shared. Tap Open to retry."
+	elif data.has("oversize"):
+		message="Choose an MP3 under 96 MiB."
+		loading=-1
 	elif data.has("denied"):
 		message="No access. Open folder and allow reading."
 		loading=-1

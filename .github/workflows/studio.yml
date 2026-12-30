@@ -1,0 +1,76 @@
+name: Studio prototype
+on:
+  push:
+    branches: [main]
+    paths: ['godot/**', '.github/workflows/studio.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare verified engine and Android template
+        run: |
+          base=https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable
+          curl -fsSL --retry 3 "${base}_linux.x86_64.zip" -o engine.zip
+          curl -fsSL --retry 3 "${base}_export_templates.tpz" -o templates.zip
+          echo '5bccbed65a94b82c7c319fdb15719ee8113a6e503976cc54e16f1c61fe95f3d74e5e40b8449b5bb89ff7f424574c20af01a4f5ef08b389e4dc338b245185b0b9  engine.zip' | sha512sum -c
+          echo '8a65c73541184fbcf1a7afedb37c9c15ed0f3babdaafe36ff47ccc515548ac84bc7563ba5b94c253e6085b121ac608b7e03d35dfc0b2c8c690a646a8755b57e5  templates.zip' | sha512sum -c
+          unzip -q engine.zip
+          mv Godot_v4.5.1-stable_linux.x86_64 "$RUNNER_TEMP/editor"
+          chmod +x "$RUNNER_TEMP/editor"
+          dir="$HOME/.local/share/godot/export_templates/4.5.1.stable"
+          mkdir -p "$dir" "$HOME/.config/godot"
+          unzip -jq templates.zip templates/android_release.apk templates/android_debug.apk -d "$dir"
+          cat > "$HOME/.config/godot/editor_settings-4.5.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+      - name: Test and export
+        run: |
+          "$RUNNER_TEMP/editor" --headless --path godot --import
+          "$RUNNER_TEMP/editor" --headless --path godot --script check.gd --quit-after 10 | grep 'Contact and release passed'
+          "$RUNNER_TEMP/editor" --headless --path godot --export-release Android "$GITHUB_WORKSPACE/Studio-unsigned.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned
+          path: Studio-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned
+      - name: Align and sign
+        env:
+          STORE: ${{ secrets.SIGNING_P12 }}
+          PASS: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          key="$RUNNER_TEMP/ivory.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | base64 -d > "$key"
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$(dirname "$tools")/zipalign" -P 16 -f 4 Studio-unsigned.apk aligned.apk
+          "$tools" sign --ks "$key" --ks-type PKCS12 --ks-key-alias ivory --ks-pass env:PASS --out IvoryRushStudio.apk aligned.apk
+          "$tools" verify --print-certs IvoryRushStudio.apk
+          "$(dirname "$tools")/aapt" dump badging IvoryRushStudio.apk > metadata.txt
+          grep -F "package: name='com.ahmeddwaellll.ivoryrush.studio'" metadata.txt
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "studio-1.$GITHUB_RUN_NUMBER" IvoryRushStudio.apk --prerelease --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Ivory Rush Studio" --notes "Separate Android playtest. Morning Glass, four lanes, touch-anchored holds."

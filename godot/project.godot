@@ -1,0 +1,21 @@
+config_version=5
+[application]
+config/name="Ivory Rush Studio"
+run/main_scene="res://Stage.tscn"
+boot_splash/bg_color=Color(0.043,0.067,0.145,1)
+boot_splash/show_image=false
+[display]
+window/size/viewport_width=400
+window/size/viewport_height=860
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=1
+[input_devices]
+pointing/emulate_mouse_from_touch=false
+pointing/emulate_touch_from_mouse=true
+[audio]
+driver/output_latency=10
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.043,0.067,0.145,1)

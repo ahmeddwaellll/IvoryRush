@@ -54,3 +54,4 @@ songs/
 *.amr
 *.aiff
 *.log
+/android/

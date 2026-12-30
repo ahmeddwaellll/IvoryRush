@@ -1,0 +1,37 @@
+import {chromium} from '@playwright/test'
+import assert from 'node:assert/strict'
+const browser=await chromium.launch({channel:'chrome'})
+try {
+  const page=await browser.newPage({viewport:{width:360,height:780},hasTouch:true})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.route('https://localhost/**',route=>{
+    const path=new URL(route.request().url()).pathname
+    return route.fulfill({path:'dist'+(path==='/'?'/index.html':path)})
+  })
+  await page.addInitScript(()=>{
+    window.labels=[]
+    const draw=CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText=function(...args){
+      window.labels.push(args[0])
+      return draw.apply(this,args)
+    }
+    window.tones=0
+    const start=OscillatorNode.prototype.start
+    OscillatorNode.prototype.start=function(...args){
+      window.tones++
+      return start.apply(this,args)
+    }
+  })
+  await page.goto('https://localhost/')
+  await page.waitForFunction(()=>window.labels.includes('START'))
+  await page.touchscreen.tap(135,550)
+  await page.waitForFunction(()=>window.labels.includes('1'))
+  await page.touchscreen.tap(135,770)
+  await page.waitForFunction(()=>window.labels.includes('Tap anywhere to retry'))
+  await page.touchscreen.tap(20,450)
+  await page.waitForFunction(()=>window.tones===8)
+  await page.waitForFunction(()=>window.labels.filter(s=>s==='Score  1').length>3)
+  assert.deepEqual(errors,[])
+  console.log('Touch, audio triggers, failure and restart passed')
+} finally {await browser.close()}

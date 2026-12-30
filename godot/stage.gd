@@ -41,9 +41,11 @@ var pos := 0.0
 var row := 0
 var holds := {}
 var hits := []
+var finished_fingers := []
 var sounds := {}
 var voices := []
 var styles := {}
+var score_width:=96.0
 var score_text := "0"
 var wash := GradientTexture2D.new()
 var safe_override := Vector4(-1,-1,-1,-1)
@@ -56,6 +58,98 @@ var suspended_at := 0
 var insets_at := -1
 var insets_value := Vector4.ZERO
 var density := 1.0
+
+const SPEED = [1.0,1.2,1.45]
+var stage_index := 0
+var rank_now := 0
+var reward_time := 0.0
+var break_left := 0.0
+var max_combo := 0
+var combo := 0
+var precision := 0.0
+var scanning := false
+var note := 0
+var chart := {}
+var resume_screen := "play"
+var audio_done := false
+var compensation := AudioEffectPitchShift.new()
+
+func accuracy()->float:
+	return 100.0*precision/maxi(1,score)
+
+func progress(i:int)->int:
+	return config.get_value("rank",tracks[i].id,0)
+
+func count_notes()->int:
+	return 32 if selected<3 else chart.lanes.size()
+
+func lane_at(i:int)->int:
+	return LANES[i%16] if selected<3 else chart.lanes[i]
+
+func award(value:int):
+	if value<=rank_now:return
+	rank_now=value
+	reward_time=1.2
+	if value>progress(selected):
+		config.set_value("rank",tracks[selected].id,value)
+		config.set_value("best",tracks[selected].id,maxi(score,best(selected)))
+		save()
+
+func check_rank():
+	if not running or paused or screen!="play" or not holds.is_empty():return
+	var n:=count_notes()
+	if note<n:
+		if stage_index==0:award(int(3.0*note/n))
+		elif stage_index==1 and note*2>=n:award(4)
+		return
+	if selected>=3 and not audio_done:return
+	award([3,5,6][stage_index])
+	if stage_index==2:
+		completed=true
+		finish()
+	else:
+		break_left=5.0
+		hits.clear()
+		change("break")
+
+func new_pass():
+	note=0
+	row=0
+	clock=0
+	audio_done=false
+	pos=0
+	var speed:float=SPEED[stage_index]
+	if selected>=3:
+		music.pitch_scale=speed
+		compensation.pitch_scale=1.0/speed
+		AudioServer.set_bus_effect_enabled(AudioServer.get_bus_index(music.bus),0,stage_index>0)
+		pos=minf(-2.0,-chart.times[0]/interval-2.0)
+		clock=-0.75
+	elif stage_index>0:
+		pos=-2.0
+	change("play")
+
+func update_clock(delta:float):
+	var speed:float=SPEED[stage_index]
+	if selected<3:
+		pos+=delta*speed*minf(6.8,settings[0]+note*settings[1]/100.0)
+		return
+	if clock<0:
+		clock=minf(0,clock+delta)
+		pos=lerpf(-chart.times[0]/interval-2.0,-chart.times[0]/interval,1+clock/0.75)
+		if clock==0:
+			music.play()
+			clock=1
+		return
+	if audio_done:
+		pos+=delta*speed/interval
+		return
+	if not music.playing:return
+	var offset:float=latency+settings[2]/1000.0+(0.023 if stage_index>0 else 0.0)
+	var t:=music.get_playback_position()+(AudioServer.get_time_since_last_mix()-offset)*speed
+	var times:PackedFloat64Array=chart.times
+	var j:=clampi(times.bsearch(t)-1,0,times.size()-2)
+	pos=maxf(pos,j+(t-times[j])/(times[j+1]-times[j]))
 
 func resize_canvas():
 	var pixels:=get_window().size
@@ -77,6 +171,12 @@ func _exit_tree():
 
 func _ready():
 	add_child(music)
+	var bus:=AudioServer.bus_count
+	AudioServer.add_bus()
+	AudioServer.set_bus_name(bus,"Tempo")
+	AudioServer.add_bus_effect(bus,compensation)
+	AudioServer.set_bus_effect_enabled(bus,0,false)
+	music.bus="Tempo"
 	music.finished.connect(track_finished)
 	if Engine.has_singleton("StudioMusic"):
 		plugin=Engine.get_singleton("StudioMusic")
@@ -127,6 +227,8 @@ func _process(delta):
 			queue_redraw()
 		else:
 			music.stream=result.stream
+			chart=result
+			chart.erase("stream")
 			phase=result.phase
 			interval=result.interval
 			tracks[loading].level="%.0f BPM"%(60/interval)
@@ -149,16 +251,25 @@ func _process(delta):
 		while not pending.is_empty() and pending[0].at <= Time.get_ticks_msec():
 			var sound = pending.pop_front()
 			sound.voice.play()
-		if selected>=3:
-			if not music.playing and clock==0:
-				clock=1
-				music.play()
-			if music.playing:
-				var elapsed:float=music.get_playback_position()+AudioServer.get_time_since_last_mix()-latency-settings[2]/1000.0
-				pos=maxf(pos,(elapsed-phase)/interval)
-		else:
-			pos += delta*minf(6.8,settings[0]+score*settings[1]/100.0)
-		if HEAD+pos-row > 4:
+		reward_time=maxf(0,reward_time-delta)
+		if screen=="break":
+			break_left=maxf(0,break_left-delta)
+			if break_left<=0.00001:
+				stage_index+=1
+				new_pass()
+			queue_redraw()
+			return
+		if delta>0.25 and not OS.has_feature("headless") and not OS.get_cmdline_args().has("--script"):
+			pause_game()
+			return
+		update_clock(delta)
+		if not holds.is_empty():
+			for id in holds:
+				if pos>=holds[id].until+0.18:finished_fingers.append(id)
+			for id in finished_fingers:lift(id)
+			finished_fingers.clear()
+		check_rank()
+		if note<count_notes() and HEAD+pos-row > 4:
 			finish()
 	for i in range(hits.size()-1,-1,-1):
 		hits[i].age += delta
@@ -168,8 +279,8 @@ func _process(delta):
 
 func track_finished():
 	if running and selected>=3:
-		completed=true
-		finish()
+		audio_done=true
+		check_rank()
 
 func finish():
 	music.stop()
@@ -177,7 +288,7 @@ func finish():
 	var id:String = tracks[selected].id
 	config.set_value("best",id,maxi(score,best(selected)))
 	save()
-	change("over")
+	change("victory" if completed else "over")
 	running = false
 	ended = true
 	queue_redraw()
@@ -210,8 +321,8 @@ func _input(event):
 		if event.pressed:
 			press(event.index,event.position)
 		else:
-			if event.canceled and holds.has(event.index):
-				finish()
+			if event.canceled:
+				pause_game()
 			else:
 				if holds.has(event.index):
 					holds[event.index].point = event.position
@@ -221,7 +332,7 @@ func _input(event):
 
 func lift(id:int):
 	if holds.has(id):
-		var early:bool = pos+0.000001 < holds[id].until
+		var early:bool = pos+0.08 < holds[id].until
 		var key:Dictionary = holds[id]
 		holds.erase(id)
 		if early:
@@ -425,35 +536,34 @@ func play_area() -> Rect2:
 	return Rect2(size.x*.09,y,size.x*.82,h)
 
 func press(id:int,p:Vector2):
-	if not running:
-		if not play_area().has_point(p):
-			return
-		pos = 0
-		row = 0
-		score = 0
-		screen = "play"
-		running = true
-		ended = false
-	var lane:int = LANES[score%16]
-	var long_key := is_hold(score)
+	if not running or paused or screen!="play" or note>=count_notes() or holds.has(id):return
+	var lane:=lane_at(note)
+	var long_key:=is_hold(note)
 	var offset := p.y*4/size.y-(HEAD+pos-row)
-	if score > 0 and (int(p.x*4/size.x)!=lane or offset < (-1.08 if long_key else -0.08) or offset>1.08):
+	if note==0 and pos < -0.75:return
+	if id>=0 and (int(p.x*4/size.x)!=lane or offset < (-1.08 if long_key else -0.08) or offset>1.08):
 		finish()
 		return
 	if selected<3:
-		var voice:AudioStreamPlayer = voices[score%8]
-		voice.stream = sounds[TUNES[selected%3][score%32]]
+		var voice:AudioStreamPlayer = voices[note%8]
+		voice.stream = sounds[TUNES[selected%3][note%32]]
 		if settings[2] == 0:
 			voice.play()
 		else:
 			pending.append({"voice":voice,"at":Time.get_ticks_msec()+settings[2]})
 	if long_key:
-		holds[id] = {"lane":lane,"row":row,"point":p,"until":pos+1}
+		holds[id] = {"lane":lane,"row":row,"point":p,"until":maxf(pos+0.45,row+1.0)}
 	else:
 		hits.append({"lane":lane,"row":row,"point":p,"age":0.0,"duration":0.16,"release":false})
 	row += 2 if long_key else 1
+	precision+=clampf(1.0-absf(pos-row+(2 if long_key else 1))*0.5,0,1)
+	note+=1
 	score += 1
+	combo+=1
+	max_combo=maxi(max_combo,combo)
+	check_rank()
 	score_text = str(score)
+	score_width=maxf(96.0,ThemeDB.fallback_font.get_string_size(score_text,HORIZONTAL_ALIGNMENT_LEFT,-1,30).x+44.0)
 
 func fit_text(value:String,max_width:float,font_size:int) -> String:
 	if max_width <= 0:
@@ -539,8 +649,8 @@ func _draw():
 	var line_y := HEAD*h
 	draw_line(Vector2(0,line_y),Vector2(size.x,line_y),Color(INK,.08),1.5)
 	var next := row
-	for i in range(score,score+7):
-		var x:float = LANES[i%16]*w
+	for i in range(note,mini(note+7,count_notes())):
+		var x:float = lane_at(i)*w
 		var y := (HEAD+pos-next)*h
 		var long_key := is_hold(i)
 		if y+h < 0:
@@ -583,7 +693,7 @@ func _draw():
 	var pc := pause_r.get_center()
 	for dx in [-4.5,4.5]:
 		draw_line(pc+Vector2(dx,-8),pc+Vector2(dx,8),Color.WHITE,4,true)
-	var score_w := maxf(96.0,ThemeDB.fallback_font.get_string_size(score_text,HORIZONTAL_ALIGNMENT_LEFT,-1,30).x+44.0)
+	var score_w := score_width
 	var score_r := Rect2(safe_rect().get_center().x-score_w*0.5,hud_top()-3.0,score_w,52.0)
 	pill(score_r,Color(INK,.88),26,Color(1,1,1,.14),1)
 	draw_string(ThemeDB.fallback_font,Vector2(score_r.position.x,score_r.position.y+36.0),score_text,HORIZONTAL_ALIGNMENT_CENTER,score_r.size.x,30,Color.WHITE)
@@ -640,6 +750,7 @@ func dome(left:float,w:float,p:Vector2,bottom:float,tile_h:float=-1.0):
 	draw_circle(Vector2(inner_l+peak,p.y+1.5),clampf(arch_h*.11,3.5,8.0),Color("e8fffa",.75),true,-1,true)
 
 func is_hold(index:int)->bool:
+	if selected>=3:return chart.holds[index]!=0
 	return index%[8,6,5][selected%3]==3
 
 func best(i:int)->int:
@@ -658,6 +769,7 @@ func change(next:String):
 func pause_game():
 	if paused: return
 	if running:
+		resume_screen=screen
 		suspended_at=Time.get_ticks_msec()
 		music.stream_paused=true
 		paused=true
@@ -665,13 +777,13 @@ func pause_game():
 		change("pause")
 
 func back():
-	if screen=="play":
+	if screen in ["play","break"]:
 		pause_game()
 	elif screen=="pause":
 		for sound in pending: sound.at+=Time.get_ticks_msec()-suspended_at
 		paused=false
 		music.stream_paused=false
-		change("play")
+		change(resume_screen)
 	elif screen=="menu":
 		get_tree().quit()
 	else:
@@ -692,7 +804,7 @@ func home():
 
 func start(i:int):
 	if busy:return
-	if i>=3 and not (screen=="over" and selected==i):
+	if i>=3 and not (music.stream!=null and screen in ["over","victory"] and selected==i):
 		loading=i
 		busy=true
 		message="Reading audio and cover..."
@@ -709,7 +821,19 @@ func begin(i:int):
 	selected=i
 	var colors = tracks[i].colors
 	wash.gradient.colors=PackedColorArray([Color(colors[0]).lightened(.55),Color(colors[1]).lightened(.62)])
-	press(-1,play_area().get_center())
+	score=0
+	score_text="0"
+	precision=0
+	stage_index=0
+	rank_now=0
+	combo=0
+	max_combo=0
+	reward_time=0
+	break_left=0
+	running=true
+	ended=false
+	new_pass()
+	if i<3:press(-1,play_area().get_center())
 
 func put(s:String,x:float,y:float,fs:int,col:Color=Color.WHITE,limit:float=-1):
 	var text := fit_text(s,limit,fs) if limit > 0 else s
@@ -806,12 +930,12 @@ func draw_menu():
 		var top := chrome_top()
 		if is_short_layout():
 			put("IVORY RUSH  /  STUDIO",cr.position.x,top+16,12,MINT)
-			put("Your music   ·   v1.3.0",cr.position.x,top+41,22,Color.WHITE,fb.position.x-cr.position.x-12)
+			put("Your music   ·   v1.4.0",cr.position.x,top+41,22,Color.WHITE,fb.position.x-cr.position.x-12)
 			pill(fb,Color("1c3354"),int(fb.size.y*0.42),Color(MINT,.28),1)
 			text_in("+  Open MP3 folder",fb,fb.position.y+fb.size.y*0.5+5,14,MINT)
 		else:
 			put("IVORY RUSH  /  STUDIO",cr.position.x,top+18,12,MINT)
-			put("v1.3.0",cr.position.x,top+38,12,SKY)
+			put("v1.4.0",cr.position.x,top+38,12,SKY)
 			put("Your music",cr.position.x,top+96,34,Color.WHITE,cr.size.x-96)
 			var count_str := "%d tracks"%tracks.size()
 			var count_w := ThemeDB.fallback_font.get_string_size(count_str,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x
@@ -832,8 +956,8 @@ func draw_menu():
 	text_in("<  Back",back_r,back_r.position.y+back_r.size.y*0.5+5,15,MINT)
 	if screen=="settings":
 		var cr := settings_content_rect()
-		var ver_w := ThemeDB.fallback_font.get_string_size("v1.3.0",HORIZONTAL_ALIGNMENT_LEFT,-1,12).x
-		put("v1.3.0",cr.end.x-ver_w,back_r.position.y+back_r.size.y*0.5+4,12,SKY)
+		var ver_w := ThemeDB.fallback_font.get_string_size("v1.4.0",HORIZONTAL_ALIGNMENT_LEFT,-1,12).x
+		put("v1.4.0",cr.end.x-ver_w,back_r.position.y+back_r.size.y*0.5+4,12,SKY)
 		if is_short_layout():
 			put("Settings",back_r.end.x+16,back_r.position.y+back_r.size.y*0.5+9,24,Color.WHITE)
 		else:
@@ -1054,36 +1178,110 @@ func receive(data:Dictionary):
 
 static func analyze_file(path:String,rate:float)->Dictionary:
 	var stream=AudioStreamMP3.load_from_file(path)
-	if stream==null:return {}
+	if stream==null or stream.get_length()<0.1:return {}
+	var cache:="user://map3-"+FileAccess.get_sha256(path)+".bin"
+	if FileAccess.file_exists(cache):
+		var file:=FileAccess.open(cache,FileAccess.READ)
+		if file:
+			var saved=file.get_var(false)
+			if saved is Dictionary and saved.has("times") and saved.has("lanes") and saved.has("holds") and saved.times.size()>saved.lanes.size() and saved.lanes.size()==saved.holds.size():
+				saved.stream=stream
+				return saved
 	var audio:=stream.instantiate_playback()
 	audio.start()
-	var block:=int(rate/100)
+	var block:=int(rate/50)
+	var energy:=PackedFloat32Array()
 	var flux:=PackedFloat32Array()
-	var previous:=0.0
-	for i in mini(2400,int(stream.get_length()*100)):
+	var last:=0.0
+	var peak:=0.0
+	for i in int(stream.get_length()*rate/block):
 		var frames:=audio.mix_audio(1.0,block)
-		var energy:=0.0
-		for j in range(0,frames.size(),8):
-			energy+=absf(frames[j].x)
-		flux.append(maxf(0,energy-previous))
-		previous=energy
+		var power:=0.0
+		for j in range(0,frames.size(),16):
+			power+=frames[j].length_squared()
+		power=sqrt(power)
+		peak=maxf(peak,power)
+		energy.append(power)
+		flux.append(maxf(0,power-last))
+		last=power
 	audio.stop()
-	var period:=50
-	var strength:=0.0
-	for lag in range(32,86):
-		var weight:=0.0
-		for j in range(lag,flux.size()):
-			weight+=flux[j]*flux[j-lag]
-		if weight>strength:
-			period=lag
-			strength=weight
-	strength=0
-	var beat_phase:=0.0
-	var step:=block/rate
-	for i in period:
-		var weight:=0.0
-		for j in range(i,flux.size(),period): weight+=flux[j]
-		if weight>strength:
-			beat_phase=i*step
-			strength=weight
-	return {"stream":stream,"phase":beat_phase,"interval":period*step}
+	if peak<0.001:return {}
+	var result:=map_beats(energy,flux,peak,block/rate)
+	if result.is_empty():return {}
+	var out:=FileAccess.open(cache+".part",FileAccess.WRITE)
+	if out:
+		out.store_var(result)
+		out.close()
+		DirAccess.rename_absolute(cache+".part",cache)
+	result.stream=stream
+	return result
+
+# Track local pulse in eight-second windows. Each row boundary is
+# an absolute source timestamp so tempo changes cannot accumulate drift.
+static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:float,step:float)->Dictionary:
+	var times:=PackedFloat64Array()
+	var lanes:=PackedByteArray()
+	var holds:=PackedByteArray()
+	var period:=25
+	var tick:=0
+	var window:=-1
+	var total:=0.0
+	var previous:=-1
+	var seed:=17
+	while tick<energy.size():
+		if tick>=window:
+			window=tick+400
+			var best_weight:=0.0
+			for lag in range(16,42):
+				var weight:=0.0
+				for k in range(maxi(lag,tick-75),mini(window,energy.size())):
+					weight+=flux[k]*flux[k-lag]
+				weight/=1.0+0.012*absf(lag-period)
+				if weight>best_weight:
+					best_weight=weight
+					period=lag
+		if energy[tick]<peak*0.025:
+			tick+=1
+			continue
+		var center:=tick
+		var strength:=0.0
+		for k in range(maxi(previous+13,tick-5) if previous>=0 else tick,mini(energy.size(),tick+7)):
+			var onset:=flux[k]/(1.0+absf(tick-k)*0.15)
+			if onset>strength:
+				strength=onset
+				center=k
+		center=maxi(center,previous+13 if previous>=0 else 0)
+		if center>=energy.size():break
+		var sustained:=center+2*period<energy.size() and lanes.size()>0 and holds[-1]==0
+		if sustained:
+			for k in range(center+period/2,center+period+5):
+				if energy[k]<energy[center]*0.42 or flux[k]>peak*.16:
+					sustained=false
+					break
+		seed=(seed*31+int(strength*500)+center)%65521
+		var lane:=seed%4
+		if lanes.size()>0:
+			var prev:int=lanes[-1]
+			if lane==prev or abs(lane-prev)==3 or (lanes.size()>2 and lane==lanes[-2]):
+				lane=(prev+2)%4
+				if lanes.size()>1 and lane==lanes[-2]:lane=prev+1 if prev<2 else prev-1
+		lanes.append(lane)
+		holds.append(int(sustained))
+		times.append(center*step)
+		previous=center
+		if sustained:
+			previous+=period
+			times.append(previous*step)
+		total+=period*step
+		tick=previous+period
+	if lanes.is_empty():return {}
+	# Very short clips still need three separate targets.
+	if lanes.size()<3 and energy.size()>=39:
+		lanes=PackedByteArray([1,3,2])
+		holds=PackedByteArray([0,0,0])
+		period=energy.size()/3
+		times=PackedFloat64Array([0,period*step,period*2*step])
+		previous=period*2
+		total=3*period*step
+	times.append(previous*step+period*step)
+	return {"times":times,"lanes":lanes,"holds":holds,"interval":total/lanes.size(),"phase":times[0]}

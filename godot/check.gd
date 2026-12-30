@@ -275,9 +275,11 @@ func test_menus(stage):
 			prepare_calls += 1
 	stage.screen = "over"
 	stage.selected = 4
+	stage.music.stream = AudioStreamWAV.new()
+	stage.chart = {"times": PackedFloat64Array([0,0.5]),"lanes":[1],"holds":[0]}
 	stage.start(4)
 	assert(stage.screen == "play" and stage.running and stage.selected == 4)
-	assert(stage.score == 1)
+	assert(stage.score == 0)
 	var after_prepare := 0
 	for call in fake.calls:
 		if call[0] == "prepare":
@@ -417,8 +419,8 @@ func test_holds(stage):
 	cancel.pressed = false
 	cancel.canceled = true
 	stage._input(cancel)
-	assert(stage.screen == "over" and stage.ended and not stage.running)
-	assert(stage.holds.is_empty() and stage.hits.is_empty())
+	assert(stage.screen == "pause" and stage.paused)
+	assert(stage.holds.is_empty())
 	if reach_first_hold(stage) == null:
 		return false
 	stage.pause_game()

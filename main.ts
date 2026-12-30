@@ -1,3 +1,4 @@
+import {mountFolder,prepare,type Track} from './folder.ts'
 import {Run,head,songs} from './game.ts'
 
 const canvas=document.querySelector('canvas')!
@@ -56,10 +57,10 @@ function load(){
   sliders.forEach((s,i)=>s.value=saved?.[i+1]??s.defaultValue)
   update()
 }
-function apply(){
+function apply(index=song.selectedIndex){
   const [speed,ramp,ms]=sliders.map(s=>s.valueAsNumber)
   delay=ms/1000
-  run=new Run(song.selectedIndex,speed,ramp/100)
+  run=new Run(index,speed,ramp/100)
   stage=0
   hits.length=0
   failure=-1
@@ -67,29 +68,98 @@ function apply(){
 }
 const home=document.querySelector('main')!
 const list=document.querySelector('nav')!
+const builtins=songs.length
+let tracks:Track[]=[]
+const covers=new Map<string,string>()
+let local:Awaited<ReturnType<typeof prepare>>|undefined
+let source:AudioBufferSourceNode|undefined
+let finished=false
+function stopTrack(){
+  if(source){source.onended=null;source.stop();source.disconnect();source=undefined}
+}
+function startTrack(ctx:AudioContext){
+  if(!local) return
+  stopTrack()
+  const {buffer,beats}=local
+  source=ctx.createBufferSource()
+  source.buffer=buffer
+  source.connect(ctx.destination)
+  const origin=ctx.currentTime+delay
+  let i=0
+  run.transport=()=>{
+    const elapsed=Math.max(0,ctx.currentTime-origin)
+    while(i+1<beats.length && beats[i+1]<=elapsed) i++
+    return i+(elapsed-beats[i])/Math.max(.01,(beats[i+1]??buffer.duration)-beats[i])
+  }
+  source.onended=()=>{finished=true;run.lose()}
+  source.start(origin)
+}
+function scoreKey(i:number){return 'best:'+(tracks[i-builtins]?.id??songs[i].name)}
 function library(){
+  stopTrack()
+  local=undefined
+  tune.hidden=true
   results.hidden=true
   home.hidden=false
   list.replaceChildren()
   songs.forEach(({name,colors},i)=>{
-    const best=Number(localStorage.getItem('best:'+name))
+    const best=Number(localStorage.getItem(scoreKey(i)))
     const count=[25,50,100].filter(n=>best>=n).length
     const row=document.createElement('article')
     row.innerHTML=`<i style="background:linear-gradient(${colors.join(',')})"></i>
-      <div><b>${name}</b><small>${['Easy','Medium','Hard'][i]} &middot; Best ${best}</small>
+      <div><b></b><small>${['Easy','Medium','Hard'][i]??'Local'} &middot; Best ${best}</small>
       <div class="stars" aria-label="${count} of 3 stars"><span>${'&#9733;'.repeat(count)}</span>${'&#9734;'.repeat(3-count)}</div></div>
       <button>Play</button>`
-    row.querySelector('button')!.onclick=()=>{
+    row.querySelector('b')!.textContent=name
+    const cover=covers.get(scoreKey(i))
+    if(cover){
+      const art=new Image(46,46)
+      art.alt=''
+      art.src=cover
+      row.querySelector('i')!.replaceWith(art)
+    }
+    const play=row.querySelector('button')!
+    play.onclick=async()=>{
+      if(list.inert) return
       unlock()
       load()
-      song.selectedIndex=i
-      apply()
+      finished=false
+      if(i>=builtins){
+        const pick=document.querySelector<HTMLButtonElement>('#folder')!
+        list.inert=true
+        pick.disabled=true
+        play.textContent='Loading'
+        try{
+          local=await prepare(tracks[i-builtins].id)
+          if(local.cover){
+            if(covers.size>=24) covers.delete(covers.keys().next().value!)
+            covers.set(scoreKey(i),'data:image/jpeg;base64,'+local.cover)
+          }
+          if(local.colors) songs[i].colors=local.colors
+        }catch(err){
+          play.textContent='Retry'
+          row.querySelector('small')!.textContent=err instanceof Error?err.message:'Cannot open track'
+          return
+        }finally{list.inert=false;pick.disabled=false}
+      }
+      apply(i)
       home.hidden=true
+      requestAnimationFrame(draw)
     }
     list.append(row)
   })
 }
 library()
+mountFolder(items=>{
+  tracks=items
+  songs.length=builtins
+  for(const track of items){
+    let hash=0
+    for(const ch of track.name) hash=(hash*31+ch.charCodeAt(0))>>>0
+    songs.push({name:track.name.replace(/[.][^.]+$/,''),notes:[0],period:8,colors:songs[hash%builtins].colors})
+  }
+  if(!home.hidden) library()
+})
 tune.onclick=library
 document.querySelector<HTMLButtonElement>('#settings')!.onclick=()=>{load();panel.showModal()}
 panel.oninput=update
@@ -134,11 +204,14 @@ function press(e:PointerEvent,restart:boolean){
   results.hidden=true
   if(restart) reset()
   const tile=run.tiles[0]
+  if(local && tile.row>=local.beats.length) return
   const {x,y}=point(e)
   const lane=restart?1:Math.floor(x)
   const note=run.tap(e.pointerId,lane,restart?head+.5:y,t)
   if(note!==undefined){
-    sound(ctx,note)
+    if(local){
+      if(run.score===1){finished=false;startTrack(ctx)}
+    }else sound(ctx,note)
     if(tile.long) move(e)
     else hits.push({lane,row:tile.row,t,x:restart?1.5:x,y:restart?head+.5:y})
     if(run.score%100===0){stage++;changed=t}
@@ -200,7 +273,7 @@ function ring(x:number,y:number,r:number){
 }
 let savedRun:Run|undefined
 function draw(){
-  if(!home.hidden){requestAnimationFrame(draw);return}
+  if(!home.hidden) return
   const t=clock()
   run.advance(t)
   const a=w/4,b=h/4
@@ -230,7 +303,7 @@ function draw(){
   }
   for(const tile of run.tiles){
     const x=tile.lane*a,y=(head+run.position-tile.row)*b
-    if(y+b<0) break
+    if(y+b<0 || (local && tile.row>=local.beats.length)) break
     const start=tile.row===0
     box(x,y,a,b,start?blue:'#000')
     if(start) label('START',x+a/2,y+b/2,a*.18,'white')
@@ -259,7 +332,9 @@ function draw(){
   }
   if(run.state==='lost' && savedRun!==run){
     savedRun=run
-    const key='best:'+songs[run.song].name
+    stopTrack()
+    results.querySelector('span')!.textContent=finished?'Song complete':'Game over'
+    const key=scoreKey(run.song)
     if(run.score>Number(localStorage.getItem(key))) localStorage.setItem(key,String(run.score))
     const best=Number(localStorage.getItem(key))
     const count=[25,50,100].filter(n=>run.score>=n).length
@@ -280,9 +355,9 @@ function draw(){
   if(tune.hidden!==(run.state==='live')) tune.hidden=run.state==='live'
   if(run.state==='ready'){
     box(w*.06,h*.31,w*.88,h*.17,ink,22)
-    label(songs[run.song].name,w/2,h*.375,w*.073,'white')
+    const title=songs[run.song].name
+    label(title.length>20?title.slice(0,18)+'...':title,w/2,h*.375,Math.min(w*.073,w*1.25/title.length* Math.max(1,title.length/20)),'white')
     label('Tap START to play',w/2,h*.435,w*.04,'#bdceff')
   }
   requestAnimationFrame(draw)
 }
-draw()

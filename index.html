@@ -52,11 +52,18 @@ nav{border-radius:22px;overflow:hidden}
 #results b{margin:14px auto 28px}
 #results button{min-width:190px;color:#1246cb}
 #tune{z-index:2}
+article div{min-width:0}
+article b{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+article img{border-radius:8px;object-fit:cover}
+#status{font-size:14px;margin:8px 0}
+#folder{background:#10214a;color:white;font-size:14px}
+nav.busy{pointer-events:none;opacity:.65}
 </style></head><body><canvas aria-label="Ivory Rush. Tap the lowest tile first."></canvas>
 <button id="tune">Songs</button>
 <main><section>
 <header>v%VITE_VERSION% <button id="settings">Tune</button></header>
 <h1>Ivory <span>Rush</span></h1><p>Choose a song</p>
+<button id="folder">Open music folder</button><p id="status" role="status"></p>
 <nav></nav>
 <aside>Earn stars at 25, 50 and 100 points</aside>
 </section></main>

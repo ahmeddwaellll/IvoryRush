@@ -16,7 +16,8 @@ edit(base+'res/values/styles.xml',s=>s.replace('@drawable/splash','#c6e6ff')
   .replace('android:background">@null','android:background">#c6e6ff')
   .replace('parent="Theme.SplashScreen">','parent="Theme.SplashScreen"><item name="windowSplashScreenBackground">#c6e6ff</item><item name="windowSplashScreenAnimatedIcon">@drawable/ivory</item>'))
 edit('android/app/build.gradle',s=>s.replace('versionCode 1','versionCode '+Number(process.env.GITHUB_RUN_NUMBER||1))
-  .replace(/versionName ".*"/,'versionName "0.1.'+Number(process.env.GITHUB_RUN_NUMBER||1)+'"'))
+  .replace(/versionName ".*"/,'versionName "0.2.'+Number(process.env.GITHUB_RUN_NUMBER||1)+'"'))
 
 const java=base+'java/com/ahmeddwaellll/ivoryrush/'
+writeFileSync(java+'MusicFolder.java',readFileSync('MusicFolder.java'))
 writeFileSync(java+'MainActivity.java',readFileSync('MainActivity.java'))

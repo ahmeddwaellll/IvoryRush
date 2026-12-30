@@ -17,10 +17,13 @@ export class Run {
   hold?: {id:number, end:number, lane:number, row:number,start:number,x:number,y:number}
   tiles = [{lane:1, row:0, long:false}]
   song:number
+  transport?:()=>number
+  private seed=0
   speed:number
   ramp:number
   constructor(song=0,speed=3,ramp=.012){
     this.song=song
+    for(const ch of songs[song].name) this.seed=(31*this.seed+ch.charCodeAt(0))>>>0
     this.speed=speed
     this.ramp=ramp
     this.fill()
@@ -29,7 +32,8 @@ export class Run {
     while(this.tiles.length < 9){
       const last = this.tiles.at(-1)!
       const index = this.score + this.tiles.length
-      this.tiles.push({lane:(last.lane+1+Math.floor(Math.random()*3))%4,
+      this.seed=(Math.imul(this.seed,1664525)+1013904223)>>>0
+      this.tiles.push({lane:(last.lane+1+Math.floor(this.seed*3/4294967296))%4,
         row:last.row+(last.long?2:1), long:index%songs[this.song].period===3})
     }
   }
@@ -37,7 +41,7 @@ export class Run {
     if(this.state !== 'live') return
     const dt = Math.max(0,t-this.time)
     this.time += dt
-    this.position += dt*Math.min(6.8,this.speed+this.score*this.ramp)
+    this.position = this.transport?this.transport():this.position+dt*Math.min(6.8,this.speed+this.score*this.ramp)
     if(this.hold && this.position >= this.hold.end) this.hold=undefined
     if(this.position > this.tiles[0].row+4-head) this.lose()
   }

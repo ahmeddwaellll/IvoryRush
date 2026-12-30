@@ -8,6 +8,7 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     @Override public void onCreate(Bundle state) {
+        registerPlugin(MusicFolder.class);
         super.onCreate(state);
         immersive();
     }

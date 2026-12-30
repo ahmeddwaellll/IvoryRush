@@ -58,3 +58,18 @@ test('upper trail accepts touch and completes after one row at fixed speed',()=>
   assert.equal(r.state,'live')
   assert.equal(r.hold,undefined)
 })
+
+import {beatGrid} from './beats.ts'
+test('steady 120 BPM pulses align a playback-driven run',()=>{
+  const data=new Float32Array(80000)
+  for(let i=0;i<data.length;i+=4000) data.fill(1,i,i+80)
+  const beats=beatGrid(data,8000)
+  assert.equal(beats.length,20)
+  assert.equal(beats[7],3.5)
+  const r=new Run()
+  tap(r)
+  r.transport=()=>1
+  r.advance(4)
+  assert.equal(r.position,1)
+  assert.throws(()=>beatGrid(new Float32Array(80000),8000))
+})

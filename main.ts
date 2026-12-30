@@ -17,16 +17,16 @@ function palette(){
   })
 }
 const blue='#135bff', ink='#101522', paper='#f7f9ff'
-let offset=0, usingAudio=false
-function clock(){
-  const now=performance.now()/1000
-  if(audio?.state==='running'){
-    if(!usingAudio) offset=now-audio.currentTime
-    usingAudio=true
-    return audio.currentTime+offset
-  }
-  usingAudio=false
-  return now
+const results=document.querySelector<HTMLElement>('#results')!
+const clock=()=>performance.now()/1000
+function eventTime(e:PointerEvent){
+  const now=clock()
+  return Math.max(run.time,Math.min(now,Math.max(now-.05,e.timeStamp/1000)))
+}
+function unlock(){
+  audio??=new AudioContext({latencyHint:'interactive'})
+  if(audio.state!=='running') void audio.resume()
+  return audio
 }
 function resize(){
   w=canvas.clientWidth
@@ -68,6 +68,7 @@ function apply(){
 const home=document.querySelector('main')!
 const list=document.querySelector('nav')!
 function library(){
+  results.hidden=true
   home.hidden=false
   list.replaceChildren()
   songs.forEach(({name,colors},i)=>{
@@ -79,6 +80,7 @@ function library(){
       <div class="stars" aria-label="${count} of 3 stars"><span>${'&#9733;'.repeat(count)}</span>${'&#9734;'.repeat(3-count)}</div></div>
       <button>Play</button>`
     row.querySelector('button')!.onclick=()=>{
+      unlock()
       load()
       song.selectedIndex=i
       apply()
@@ -120,19 +122,23 @@ function sound(a:AudioContext,n:number){
   }
 }
 canvas.onpointerdown=e=>{
+  if(run.state==="lost") return
+  press(e,false)
+}
+results.querySelector("button")!.onclick=()=>press(new PointerEvent("pointerdown"),true)
+function press(e:PointerEvent,restart:boolean){
   e.preventDefault()
-  canvas.setPointerCapture(e.pointerId)
-  audio??=new AudioContext({latencyHint:'interactive'})
-  if(audio.state!=='running') void audio.resume()
-  const t=clock()
-  const restart=run.state==='lost'
+  if(!restart) canvas.setPointerCapture(e.pointerId)
+  const ctx=unlock()
+  const t=eventTime(e)
+  results.hidden=true
   if(restart) reset()
   const tile=run.tiles[0]
   const {x,y}=point(e)
   const lane=restart?1:Math.floor(x)
   const note=run.tap(e.pointerId,lane,restart?head+.5:y,t)
   if(note!==undefined){
-    sound(audio,note)
+    sound(ctx,note)
     if(tile.long) move(e)
     else hits.push({lane,row:tile.row,t,x:restart?1.5:x,y:restart?head+.5:y})
     if(run.score%100===0){stage++;changed=t}
@@ -161,7 +167,7 @@ function move(e:PointerEvent){
 canvas.onpointermove=move
 canvas.onpointerup=canvas.onpointercancel=e=>{
   if(audio?.state==='suspended') void audio.resume()
-  run.release(e.pointerId,clock())
+  run.release(e.pointerId,eventTime(e))
 }
 document.onvisibilitychange=()=>{
   if(document.hidden && run.state==='live') run.lose()
@@ -209,11 +215,17 @@ function draw(){
   c.globalAlpha=1
   for(let i=1;i<4;i++) box(a*i-.5,0,1,h,'#ffffffcc')
   for(let i=hits.length-1;i>=0;i--){
-    const hit=hits[i],p=(t-hit.t)/.16
+    const hit=hits[i],p=(t-hit.t)/.20
     if(p>=1){hits.splice(i,1);continue}
-    c.globalAlpha=(1-p)**2
-    box(hit.lane*a,(head+run.position-hit.row)*b,a,b,'#1654ae88')
-    ring(hit.x*a,hit.y*b,a*(.16+.22*p))
+    c.globalAlpha=1-p
+    box(hit.lane*a,(head+run.position-hit.row)*b,a,b,'#1252ac99')
+    box(hit.lane*a,(head+run.position-hit.row)*b,a,3,'white')
+    c.beginPath()
+    c.arc(hit.x*a,hit.y*b,a*.115,0,Math.PI*2)
+    c.fillStyle='white'
+    c.fill()
+    c.globalAlpha=(1-p)**3
+    ring(hit.x*a,hit.y*b,a*(.12+.19*p))
     c.globalAlpha=1
   }
   for(const tile of run.tiles){
@@ -233,34 +245,43 @@ function draw(){
     }
   }
   if(run.hold){
-    const {lane,start,end,x,y}=run.hold
+    const {lane,row,start,end,x,y}=run.hold
     const p=(run.position-start)/(end-start)
-    const top=(y-1)*b
-    box(lane*a,top,a,b,'#09296799')
-    box(lane*a,top+b*(1-p),a,b*p,'#287aff')
-    box(x*a-2,top,4,b,'#bfeaff')
-    ring(x*a,y*b,a*.24)
+    const top=(head+run.position-row-1)*b
+    const radius=a*.22
+    const cx=Math.max(lane*a+radius+4,Math.min((lane+1)*a-radius-4,x*a))
+    const cy=Math.max(radius+5,Math.min(h-radius-5,y*b))
+    const bottom=Math.max(top+2*b,cy+radius+5)
+    box(lane*a,top,a,bottom-top,'#020713')
+    box(lane*a,bottom-(bottom-top)*p,a,(bottom-top)*p,'#165bde')
+    box(cx-2,top,4,cy-top,'#8accff')
+    ring(cx,cy,radius)
   }
   if(run.state==='lost' && savedRun!==run){
     savedRun=run
     const key='best:'+songs[run.song].name
     if(run.score>Number(localStorage.getItem(key))) localStorage.setItem(key,String(run.score))
+    const best=Number(localStorage.getItem(key))
+    const count=[25,50,100].filter(n=>run.score>=n).length
+    results.querySelector('strong')!.textContent=String(run.score)
+    results.querySelector('em')!.textContent=String.fromCharCode(9733).repeat(count)+String.fromCharCode(9734).repeat(3-count)
+    results.querySelector('b')!.textContent='Best  '+best
+    results.hidden=false
   }
   if(run.state==='lost') box((failure<0?run.tiles[0].lane:failure)*a,0,a,h,'#ff354e66')
-  const size=Math.min(w*.14,54)
-  c.lineWidth=5
+  const size=Math.min(w*.115,50)
+  c.lineWidth=3
   c.strokeStyle=paper
   c.font='bold '+size+'px sans-serif'
   c.textAlign='center'
   c.textBaseline='middle'
-  c.strokeText(String(run.score),w/2,h*.098)
-  label(String(run.score),w/2,h*.098,size,blue)
+  if(run.state!=='lost') c.strokeText(String(run.score),w/2,h*.098)
+  if(run.state!=='lost') label(String(run.score),w/2,h*.098,size,blue)
   if(tune.hidden!==(run.state==='live')) tune.hidden=run.state==='live'
-  if(run.state!=='live'){
-    const lost=run.state==='lost'
-    box(0,h*.31,w,h*.18,ink)
-    label(lost?'Score  '+run.score:songs[run.song].name,w/2,h*.38,w*.08,'white')
-    label(lost?'Tap anywhere to retry':'Tap START, then the lowest tile',w/2,h*.44,w*.04,'#b5ceff')
+  if(run.state==='ready'){
+    box(w*.06,h*.31,w*.88,h*.17,ink,22)
+    label(songs[run.song].name,w/2,h*.375,w*.073,'white')
+    label('Tap START to play',w/2,h*.435,w*.04,'#bdceff')
   }
   requestAnimationFrame(draw)
 }

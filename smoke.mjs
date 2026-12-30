@@ -33,11 +33,11 @@ try {
   await page.waitForFunction(()=>window.labels.includes('1'))
   await page.waitForFunction(()=>window.context.currentTime>0.05,null,{timeout:3000})
   await page.touchscreen.tap(135,770)
-  await page.waitForFunction(()=>window.labels.includes('Tap anywhere to retry'))
+  await page.waitForSelector('#results:visible')
   await page.evaluate(()=>window.labels=[])
-  await page.touchscreen.tap(20,450)
+  await page.click('#results button')
   await page.waitForFunction(()=>window.tones===8)
-  await page.waitForFunction(()=>window.labels.includes('Score  1'),null,{timeout:3000})
+  await page.waitForSelector('#results:visible',{timeout:3000})
   for(const name of ['Blue Current','Midnight Rush','Morning Glass']){
     await page.click('#tune')
     assert.equal(await page.locator('article').count(),3)
@@ -52,7 +52,7 @@ try {
     assert.equal(await page.evaluate(()=>localStorage.tuning.split(',').slice(1).join(',')),'4,0,45')
     await page.touchscreen.tap(135,550)
     await page.waitForFunction(()=>window.tones===4)
-    await page.waitForFunction(()=>window.labels.includes('Score  1'),null,{timeout:3000})
+    await page.waitForSelector('#results:visible',{timeout:3000})
   }
   assert.deepEqual(errors,[])
   console.log('Touch, audio triggers, failure and restart passed')

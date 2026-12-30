@@ -12,6 +12,11 @@ writeFileSync(base+'res/drawable/ivory.xml',`<vector xmlns:android="http://schem
  <path android:fillColor="#FFFFFF" android:pathData="M28,36h15v40h-15Z M47,26h14v40h-14Z M65,36h15v40h-15Z"/>
  <path android:fillColor="#101522" android:pathData="M37,36h12v23h-12Z M59,36h12v23h-12Z"/>
 </vector>`)
-edit(base+'res/values/styles.xml',s=>s.replace('@drawable/splash','#101522'))
+edit(base+'res/values/styles.xml',s=>s.replace('@drawable/splash','#c6e6ff')
+  .replace('android:background">@null','android:background">#c6e6ff')
+  .replace('parent="Theme.SplashScreen">','parent="Theme.SplashScreen"><item name="windowSplashScreenBackground">#c6e6ff</item><item name="windowSplashScreenAnimatedIcon">@drawable/ivory</item>'))
 edit('android/app/build.gradle',s=>s.replace('versionCode 1','versionCode '+Number(process.env.GITHUB_RUN_NUMBER||1))
   .replace(/versionName ".*"/,'versionName "0.1.'+Number(process.env.GITHUB_RUN_NUMBER||1)+'"'))
+
+const java=base+'java/com/ahmeddwaellll/ivoryrush/'
+writeFileSync(java+'MainActivity.java',readFileSync('MainActivity.java'))

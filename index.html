@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Ivory Rush</title>
 <style>
-body{margin:0;background:#f7f9ff;overflow:hidden;overscroll-behavior:none}
+body{margin:0;background:#c6e6ff;overflow:hidden;overscroll-behavior:none}
 canvas{display:block;width:100vw;height:100dvh;touch-action:none;user-select:none}
 button,select,dialog{font:600 16px system-ui;border:0;border-radius:16px;color:#101522;background:white}
 button,select{padding:13px 18px}
@@ -33,6 +33,25 @@ aside{justify-content:center;font-size:13px;color:#435679;margin-top:20px}
 .stars span{color:#d28700}
 i{width:7px;height:52px;border-radius:5px;flex:none}
 article div{flex:1}
+button{touch-action:manipulation}
+@media(prefers-reduced-motion:reduce){button:active{transform:none!important}}
+button:not(#tune):active{transform:scale(.97)}
+button:focus-visible{outline:3px solid #234bb6;outline-offset:3px}
+main{background:linear-gradient(#c6e6ff,#e1e4ff 52%,#f6e3ed)}
+section{padding-top:calc(3dvh + env(safe-area-inset-top))}
+h1{font-weight:900;letter-spacing:-.055em;margin:3dvh 0 0}
+h1 span{color:inherit}
+article{border-radius:0;margin:0;box-shadow:none;border-bottom:1px solid #dce1ee;min-height:72px}
+article i{width:38px;height:58px;border-radius:5px;position:relative;overflow:hidden}
+article i:after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent 20%,#12234e 20% 39%,transparent 39% 62%,#12234e 62% 81%,transparent 81%) top/100% 55% no-repeat}
+nav{border-radius:22px;overflow:hidden}
+#results{position:fixed;inset:0;background:#071537ad;place-content:center;justify-items:center;color:white;font:600 16px system-ui}
+#results:not([hidden]){display:grid}
+#results strong{font-size:min(20vw,82px);line-height:1.2}
+#results em{font:normal 36px system-ui;color:#ffdb74;letter-spacing:6px}
+#results b{margin:14px auto 28px}
+#results button{min-width:190px;color:#1246cb}
+#tune{z-index:2}
 </style></head><body><canvas aria-label="Ivory Rush. Tap the lowest tile first."></canvas>
 <button id="tune">Songs</button>
 <main><section>
@@ -41,6 +60,7 @@ article div{flex:1}
 <nav></nav>
 <aside>Earn stars at 25, 50 and 100 points</aside>
 </section></main>
+<div id="results" hidden aria-live="polite"><span>Game over</span><strong></strong><em></em><b></b><button>Play again</button></div>
 <dialog aria-label="Playtest settings">
 <h2>Playtest settings</h2>
 <select hidden></select>

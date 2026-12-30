@@ -14,7 +14,7 @@ export class Run {
   score = 0
   position = 0
   time = 0
-  hold?: {id:number, end:number, lane:number, start:number,x:number,y:number}
+  hold?: {id:number, end:number, lane:number, row:number,start:number,x:number,y:number}
   tiles = [{lane:1, row:0, long:false}]
   song:number
   speed:number
@@ -56,8 +56,8 @@ export class Run {
       return
     }
     this.state='live'
-    this.time=t
-    if(tile.long) this.hold={id,lane,start:this.position,end:this.position+1,x:lane+.5,y}
+    this.time=Math.max(this.time,t)
+    if(tile.long) this.hold={id,lane,row:tile.row,start:this.position,end:this.position+1,x:lane+.5,y}
     const notes=songs[this.song].notes
     const note=notes[this.score++%notes.length]
     this.tiles.shift()

@@ -32,19 +32,21 @@ func run():
 	var elapsed=0.0
 	var last=-1
 	while g.running:
-		if g.screen=="break":
+		if g.break_left>0:
+			assert(g.screen=="play")
 			if elapsed==0:breaks+=1
 			elapsed+=g.get_process_delta_time()
 		elif g.screen=="play":
 			if last!=g.stage_index:
-				if last>=0:assert(abs(elapsed-5)<0.15)
+				if last>=0:assert(abs(elapsed-0.85)<0.15)
 				elapsed=0.0
 				last=g.stage_index
 				assert(is_equal_approx(g.music.pitch_scale,g.SPEED[last]))
 				print("Stage ",last+1," rate ",g.music.pitch_scale," tiles ",n)
 			if g.note<n and g.pos>=g.row:
-				g.press(g.note,Vector2((g.lane_at(g.note)+.5)*g.size.x/4,g.HEAD*g.size.y/4))
+				g.press(g.note,Vector2((g.lane_at(g.note)+.5)*g.size.x/4,(g.HEAD+0.5)*g.size.y/4))
 		await process_frame
+	print([breaks,g.screen,g.rank_now,g.score,g.row,g.pos])
 	assert(breaks==2 and g.screen=="victory" and g.rank_now==6 and g.score==3*n)
 	print("Imported run passed ",g.score," hits")
 	g.queue_free()

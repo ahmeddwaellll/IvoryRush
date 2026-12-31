@@ -182,7 +182,7 @@ func award(value:int):
 		save()
 
 func check_rank():
-	if not running or paused or screen!="play" or not holds.is_empty():return
+	if break_left>0 or not running or paused or screen!="play" or not holds.is_empty():return
 	var n:=count_notes()
 	if note<n:
 		var fraction:=float(note)/n
@@ -197,9 +197,7 @@ func check_rank():
 		completed=true
 		finish()
 	else:
-		break_left=5.0
-		hits.clear()
-		change("break")
+		break_left=0.85
 
 func new_pass():
 	note=0
@@ -214,22 +212,21 @@ func new_pass():
 		AudioServer.set_bus_effect_enabled(AudioServer.get_bus_index(music.bus),0,stage_index>0)
 		var latency_seconds:=latency+float(settings[2])/1000.0+(0.023 if stage_index>0 else 0.0)
 		lead_row=-(chart.times[0]+latency_seconds*speed)/(chart.times[1]-chart.times[0])
-		pos=lead_row-2.0
-		clock=-0.75
+		clock=-maxf(.75,3.5*(chart.times[1]-chart.times[0])/speed)
+		pos=lead_row+clock*speed/(chart.times[1]-chart.times[0])
 	elif stage_index>0:
-		pos=-2.0
+		pos=-4.0
 	change("play")
 
 func update_clock(delta:float):
 	var speed:float=SPEED[stage_index]
 	if selected<3:
 		var pace:=minf(6.8,settings[0]+note*settings[1]/100.0)
-		if stage_index>0 and pos<0:pace=minf(pace,2.0/(speed*.70))
 		pos+=delta*speed*pace
 		return
 	if clock<0:
 		clock=minf(0,clock+delta)
-		pos=lerpf(lead_row-2.0,lead_row,1+clock/0.75)
+		pos=lead_row+clock*speed/(chart.times[1]-chart.times[0])
 		if clock==0:
 			music.play()
 			clock=1
@@ -381,9 +378,13 @@ func _process(delta):
 			var sound = pending.pop_front()
 			sound.voice.play()
 		reward_time=maxf(0,reward_time-delta)
-		if screen=="break":
+		if break_left>0:
+			pos+=delta*4.5
+			age_hits(delta)
 			break_left=maxf(0,break_left-delta)
 			if break_left<=0.00001:
+				break_left=0
+				reward_time=0
 				stage_index+=1
 				new_pass()
 			queue_redraw()
@@ -401,11 +402,14 @@ func _process(delta):
 		resume_grace=maxf(0,resume_grace-delta)
 		if resume_grace<=0 and note<count_notes() and HEAD+pos-row > 4:
 			finish()
+	age_hits(delta)
+	queue_redraw()
+
+func age_hits(delta:float):
 	for i in range(hits.size()-1,-1,-1):
 		hits[i].age += delta
 		if hits[i].age >= hits[i].duration:
 			hits.remove_at(i)
-	queue_redraw()
 
 func track_finished():
 	if running and selected>=3:
@@ -441,6 +445,7 @@ func _input(event):
 	if screen!="play":
 		menu_input(event)
 		return
+	if break_left>0:return
 	if event is InputEventScreenTouch and event.pressed:
 		if hud_pause_rect().has_point(event.position):
 			pause_game()
@@ -983,7 +988,7 @@ func pause_game():
 		change("pause")
 
 func back():
-	if screen in ["play","break"]:
+	if screen=="play":
 		pause_game()
 	elif screen=="pause":
 		for sound in pending: sound.at+=Time.get_ticks_msec()-suspended_at
@@ -1413,24 +1418,6 @@ func draw_ambient_sparkles(cx:float,cy:float,spread_x:float,spread_y:float,count
 		else:
 			draw_circle(Vector2(px,py),sz,col,true,-1,true)
 
-func draw_countdown_ring(center:Vector2,radius:float,left:float,total:float,pair):
-	var frac := clampf(left/maxf(0.01,total),0.0,1.0)
-	var arc_col := MINT.lerp(GOLD,1.0-frac)
-	for g in 4:
-		draw_circle(center,radius*(1.08+g*0.14),Color(pair[0],0.045-g*0.009),true,-1,true)
-	draw_circle(center,radius*0.92,Color("131f37"),true,-1,true)
-	draw_arc(center,radius,0,TAU,72,Color("26385a"),7.0,true)
-	var start_a := -PI*0.5
-	var end_a := start_a+TAU*frac
-	if frac > 0.01:
-		draw_arc(center,radius,start_a,end_a,72,Color(arc_col,.24),13.0,true)
-		draw_arc(center,radius,start_a,end_a,72,arc_col,6.5,true)
-		var knob := center+Vector2(cos(end_a),sin(end_a))*radius
-		draw_circle(knob,6.0,Color.WHITE,true,-1,true)
-	var disp := str(int(ceil(clampf(left,0.0,total)))) if left > 0.05 else "GO"
-	var fs := int(clampf(radius*0.92,32.0,62.0))
-	draw_string(ThemeDB.fallback_font,Vector2(center.x-radius,center.y+fs*0.35),disp,HORIZONTAL_ALIGNMENT_CENTER,radius*2.0,fs,Color.WHITE)
-
 func draw_menu():
 	var sr := safe_rect()
 	draw_rect(Rect2(Vector2.ZERO,size),INK)
@@ -1639,58 +1626,6 @@ func draw_menu():
 	var rank := rank_now
 	var stg := stage_index
 	var artist_sel := track_artist(tracks[selected])
-	if screen == "break":
-		var b_left := break_left
-		var stage_tag := "STAGE %d / 3" % (stg+1)
-		var tag_w := 98.0
-		var tag_cr := content_rect(680.0 if is_short_layout() else 560.0)
-		var tag_r := Rect2(tag_cr.end.x-tag_w,back_r.position.y+6.0,tag_w,30.0)
-		pill(tag_r,Color("162642"),15,Color(MINT,.38),1)
-		text_in(stage_tag,tag_r,tag_r.get_center().y+4.2,11,MINT)
-		if is_short_layout():
-			var rc := content_rect(680.0)
-			var left_w := rc.size.x*0.42
-			var panel := Rect2(rc.position.x,back_r.end.y+12,left_w,chrome_bottom()-back_r.end.y-12)
-			pill(panel,CARD_BG,22,Color(MINT,.28),1)
-			var ring_r := clampf(minf(panel.size.x,panel.size.y)*0.29,44.0,70.0)
-			var ring_c := Vector2(panel.get_center().x,panel.get_center().y-10.0)
-			draw_ambient_sparkles(ring_c.x,ring_c.y,panel.size.x*0.38,panel.size.y*0.36,10,MINT,GOLD)
-			draw_countdown_ring(ring_c,ring_r,b_left,5.0,pair)
-			text_in(str(tracks[selected].name),Rect2(panel.position.x+12,0,panel.size.x-24,0),panel.end.y-18.0,13,SKY)
-			var right_x := rc.position.x+left_w+18.0
-			var right_w := rc.end.x-right_x
-			var right_rect := Rect2(right_x,0,right_w,0)
-			var btn_top := action_btn_rect(0,2).position.y
-			var center_y := (back_r.end.y+btn_top)*0.5
-			text_in("Final challenge" if stg==1 else "Crown round",right_rect,center_y-66,26,MINT)
-			text_in("Next stage starting soon",right_rect,center_y-40,12,SKY)
-			text_in(str(score),right_rect,center_y+6,48,Color.WHITE)
-			draw_rank_strip(right_rect.get_center().x,center_y+32,rank,10.5)
-			draw_stat_pills(right_rect.get_center().x,center_y+56,right_w,false,false)
-			action(action_btn_rect(0,2),"Pause")
-			action(action_btn_rect(1,2),"Song list",false)
-			return
-		var btn_top := action_btn_rect(0,2).position.y
-		var area_top := back_r.end.y+12.0
-		var area_h := maxf(260.0,btn_top-area_top-16.0)
-		var center_x := sr.get_center().x
-		var ring_r := clampf(minf(sr.size.x*0.21,area_h*0.18),56.0,84.0)
-		var stack_h := ring_r*2.0+204.0
-		var y0 := area_top+maxf(8.0,(area_h-stack_h)*0.42)
-		var ring_c := Vector2(center_x,y0+ring_r)
-		draw_ambient_sparkles(center_x,ring_c.y,minf(170.0,sr.size.x*0.38),ring_r*1.45,14,MINT,GOLD)
-		draw_countdown_ring(ring_c,ring_r,b_left,5.0,pair)
-		var name_rect := content_rect(420.0)
-		text_in("Final challenge" if stg==1 else "Crown round",name_rect,ring_c.y+ring_r+42,30,MINT)
-		text_in("Take a breath · Next stage in %ds" % maxi(0,int(ceil(b_left))),name_rect,ring_c.y+ring_r+68,14,SKY)
-		text_in(str(tracks[selected].name),name_rect,ring_c.y+ring_r+94,16,Color.WHITE)
-		var sc_y := ring_c.y+ring_r+142
-		text_in(str(score),name_rect,sc_y,48,Color.WHITE)
-		draw_rank_strip(center_x,sc_y+30,rank,12.5)
-		draw_stat_pills(center_x,sc_y+58,name_rect.size.x,false,false)
-		action(action_btn_rect(0,2),"Pause")
-		action(action_btn_rect(1,2),"Song list",false)
-		return
 	if screen == "victory":
 		var is_new_best_v:bool = score > 0 and score > previous_best
 		var badge_cr := content_rect(680.0 if is_short_layout() else 560.0)
@@ -1923,9 +1858,6 @@ func activate(p:Vector2):
 	if back_btn_rect().has_point(p): back()
 	elif screen == "settings":
 		if action_btn_rect(0,1).has_point(p): home()
-	elif screen == "break":
-		if action_btn_rect(1,2).has_point(p): home()
-		elif action_btn_rect(0,2).has_point(p): back()
 	elif screen == "victory":
 		if action_btn_rect(1,2).has_point(p): home()
 		elif action_btn_rect(0,2).has_point(p): start(selected)

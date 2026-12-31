@@ -565,15 +565,21 @@ func test_stages(g):
 				if level==1 and j==15:assert(g.rank_now==4)
 			assert(g.rank_now==[3,5,6][level])
 			if level<2:
-				assert(g.screen=="break")
+				assert(g.screen=="play" and is_equal_approx(g.break_left,0.85))
 				g.pause_game()
+				assert(g.screen=="pause" and g.paused)
 				g._process(1)
-				assert(g.break_left==5.0)
+				assert(is_equal_approx(g.break_left,0.85))
 				g.back()
-				for f in 299:g._process(1.0/60)
-				assert(g.screen=="break")
+				assert(g.screen=="play" and not g.paused and is_equal_approx(g.break_left,0.85))
+				for f in 50:g._process(1.0/60)
+				assert(g.screen=="play" and g.stage_index==level and g.break_left>0)
 				g._process(1.0/60)
-				assert(g.stage_index==level+1)
+				assert(g.screen=="play" and g.stage_index==level+1 and g.break_left<=0.00001)
+				var before:float=g.pos
+				var step:=1.0/60.0
+				g._process(step)
+				assert(is_equal_approx(g.pos-before,step*g.settings[0]*g.SPEED[g.stage_index]))
 		assert(g.score==96 and g.screen=="victory" and g.progress(i)==6)
 		g.home()
 	return true

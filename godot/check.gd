@@ -546,6 +546,37 @@ func fail_check(name: String):
 	push_error("Check failed: " + name)
 	quit(1)
 
+func test_stages(g):
+	g.plugin=null
+	g.config=ConfigFile.new()
+	g.settings=[3.0,1.2,0.0]
+	for i in 3:
+		g.begin(i)
+		for level in 3:
+			for j in range(g.note,32):
+				g.pos=g.row
+				g.press(j,Vector2((g.lane_at(j)+.5)*g.size.x/4,g.HEAD*g.size.y/4))
+				if g.holds.has(j):
+					g.pos=g.holds[j].until
+					g.lift(j)
+				g.check_rank()
+				if level==0 and j in [10,21]:assert(g.rank_now==int((j+1)/11))
+				if level==1 and j==15:assert(g.rank_now==4)
+			assert(g.rank_now==[3,5,6][level])
+			if level<2:
+				assert(g.screen=="break")
+				g.pause_game()
+				g._process(1)
+				assert(g.break_left==5.0)
+				g.back()
+				for f in 299:g._process(1.0/60)
+				assert(g.screen=="break")
+				g._process(1.0/60)
+				assert(g.stage_index==level+1)
+		assert(g.score==96 and g.screen=="victory" and g.progress(i)==6)
+		g.home()
+	return true
+
 func run_check():
 	var stage = load("res://Stage.tscn").instantiate()
 	root.add_child(stage)
@@ -571,6 +602,9 @@ func run_check():
 		return
 	if not test_pacing(stage):
 		fail_check("pacing")
+		return
+	if not test_stages(stage):
+		fail_check("stages")
 		return
 	stage.running = false
 	stage.music.stop()

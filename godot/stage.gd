@@ -45,7 +45,6 @@ var finished_fingers := []
 var sounds := {}
 var voices := []
 var styles := {}
-var arcs:={}
 var score_width:=96.0
 var score_text := "0"
 var wash := GradientTexture2D.new()
@@ -828,31 +827,19 @@ func pill(area:Rect2,color:Color,r:int,border:Color=Color(0,0,0,0),border_w:int=
 		styles[id] = style
 	draw_style_box(styles[id],area)
 
-func marker(p:Vector2,r:float):
-	draw_circle(p,r+7,Color(BLUE,.30),true,-1,true)
-	draw_circle(p,r+3.5,BLUE,true,-1,true)
-	draw_circle(p,r,INK,true,-1,true)
-	draw_arc(p,r,0,TAU,72,Color.WHITE,2.5,true)
-	draw_circle(p,r*.30,MINT,true,-1,true)
-
 func feedback(hit:Dictionary,w:float,h:float):
 	var u:float = hit.age/hit.duration
 	var fade := (1.0-u)*(1.0-u)
 	var ease := 1.0-fade
 	var p:Vector2 = hit.point
 	var span := minf(w,h*0.72)
+	if hit.release:
+		dome(hit.lane*w,w,p,(HEAD+1+distance_to(hit.row))*h,h,fade)
+		return
 	if not hit.release:
 		draw_rect(Rect2(hit.lane*w,(HEAD+distance_to(hit.row))*h,w,h),Color(BLUE,.56*fade))
 		draw_circle(p,maxf(8.0,span*.12)*(1-u),Color(Color.WHITE,1-u),true,-1,true)
 	var radius := span*(.09+.28*ease)
-	if hit.release:
-		radius = span*(.18+.52*ease)
-		draw_circle(p,span*.38*ease,Color(MINT,.42*fade),true,-1,true)
-		for i in 14:
-			var v := Vector2.RIGHT.rotated(i*TAU/14)
-			var q := p+v*ease*(span*.52+i%3*(span*.13))
-			draw_circle(q,maxf(2.0,span*.03)*(1-u),Color(SKY if i%2 else MINT,1-u),true,-1,true)
-		draw_arc(p,radius*.75,0,TAU,64,Color(Color.WHITE,fade),2,true)
 	draw_arc(p,radius,0,TAU,64,Color(MINT if hit.release else Color.WHITE,1-u),3-1.5*u,true)
 	for j in range(8 if hit.release else 5):
 		var v := Vector2.RIGHT.rotated(TAU*j/(8 if hit.release else 5)+.3)
@@ -889,7 +876,7 @@ func _draw():
 			draw_line(Vector2(cx,rail_top),Vector2(cx,rail_bot),Color(SKY,.26),8,true)
 			draw_line(Vector2(cx,rail_top),Vector2(cx,rail_bot),SKY,3.5,true)
 			draw_circle(Vector2(cx,rail_top),maxf(4.0,unit_r*.24),MINT,true,-1,true)
-			marker(Vector2(cx,rail_bot),unit_r*.94)
+			draw_circle(Vector2(cx,rail_bot),6.0,SKY,true,-1,true)
 		next += 2 if long_key else 1
 	for hit in hits:
 		feedback(hit,w,h)
@@ -918,58 +905,22 @@ func _draw():
 	pill(score_r,Color(INK,.88),26,Color(1,1,1,.14),1)
 	draw_string(ThemeDB.fallback_font,Vector2(score_r.position.x,score_r.position.y+36.0),score_text,HORIZONTAL_ALIGNMENT_CENTER,score_r.size.x,30,Color.WHITE)
 	draw_progress()
-	for id in holds:
-		var touch:Vector2 = holds[id].point
-		var pulse := fmod(Time.get_ticks_msec()/1000.0,0.76)/0.76
-		draw_arc(touch,unit_r*(.62+1.05*pulse),0,TAU,60,Color(MINT,(1-pulse)*.9),2.2,true)
-		marker(touch,unit_r*.56)
 
-func dome(left:float,w:float,p:Vector2,bottom:float,tile_h:float=-1.0):
-	var ref_h := tile_h if tile_h > 0.0 else size.y/4.0
-	var inner_l := left+1.0
-	var inner_w := maxf(4.0,w-2.0)
-	var inner_r := inner_l+inner_w
-	var arch_h := clampf(minf(inner_w*.46,ref_h*.34),26.0,88.0)
-	var peak := clampf(p.x-inner_l,0.01,inner_w-0.01)
-	var base := maxf(bottom-1.0,p.y+arch_h+2.0)
-	var span := maxf(1.0,base-p.y)
-	var key:=Vector4(inner_l,inner_w,peak,arch_h)
-	var lane:=roundi(left/w)
-	# Reuse the local arc while the tile slides past a stationary touch.
-	if not arcs.has(lane) or arcs[lane].key!=key:
-		var curve:=PackedVector2Array()
-		var glow:=PackedVector2Array()
-		var rim:=PackedVector2Array()
-		var layers:=[]
-		for j in 5:layers.append(PackedVector2Array())
-		for i in 49:
-			var t:=(i-24.0)/24.0
-			var x:=inner_l+peak+t*(peak if t<0 else inner_w-peak)
-			var y:=arch_h*(1.0-sqrt(maxf(0.0,1.0-t*t)))
-			curve.append(Vector2(x,y))
-			if x>=inner_l+3.5 and x<=inner_r-3.5:glow.append(Vector2(x,y))
-			rim.append(Vector2(clampf(x,inner_l+1.4,inner_r-1.4),y))
-			for j in 5:
-				layers[j].append(Vector2(clampf(x,inner_l+2,inner_r-2),minf(arch_h+2,y+(5-j)*maxf(2.4,arch_h*.075))))
-		arcs[lane]={"key":key,"curve":curve,"rim":rim,"glow":glow,"layers":layers}
-	var arc:Dictionary=arcs[lane]
-	var fill:PackedVector2Array=arc.curve.duplicate()
+func dome(left:float,w:float,p:Vector2,bottom:float,h:float,alpha:=1.0):
+	var depth:=minf(w*.29,h*.22)
+	var base:=maxf(bottom,p.y+depth+1)
+	var center:=left+w*.5
+	var points:=PackedVector2Array()
 	var colors:=PackedColorArray()
-	for pt in fill:colors.append(Color("54d4ff").lerp(Color("2379ef"),pt.y/span))
-	fill.append(Vector2(inner_r,span))
-	fill.append(Vector2(inner_l,span))
-	colors.append(Color("184ab7"))
-	colors.append(Color("184ab7"))
-	draw_set_transform(Vector2(0,p.y))
-	draw_polygon(fill,colors)
-	for j in 5:draw_polyline(arc.layers[j],Color(MINT,.07+j*.032),4.0,true)
-	if arc.glow.size()>=2:
-		draw_polyline(arc.glow,Color(MINT,.16),13.0,true)
-		draw_polyline(arc.glow,Color(SKY,.46),6.0,true)
-	draw_polyline(arc.rim,Color("e4fff9"),2.5,true)
-	draw_set_transform(Vector2.ZERO)
-	draw_circle(Vector2(inner_l+peak,p.y+1.5),clampf(arch_h*.26,8.0,20.0),Color(MINT,.24),true,-1,true)
-	draw_circle(Vector2(inner_l+peak,p.y+1.5),clampf(arch_h*.11,3.5,8.0),Color("e8fffa",.75),true,-1,true)
+	for i in 41:
+		var t:=i/20.0-1.0
+		points.append(Vector2(center+t*w*.5,p.y+depth*(1.0-sqrt(maxf(0,1-t*t)))))
+		colors.append(Color(Color("54cfff").lerp(Color("35a2ff"),t*t),alpha))
+	for x in [left+w,left]:
+		points.append(Vector2(x,base))
+		colors.append(Color(Color("2264e6"),alpha))
+	draw_polygon(points,colors)
+	draw_circle(Vector2(center,p.y),4.5,Color(1,1,1,alpha),true,-1,true)
 
 func is_hold(index:int)->bool:
 	if selected>=3:return chart.holds[index]!=0

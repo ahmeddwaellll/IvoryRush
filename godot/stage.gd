@@ -174,7 +174,7 @@ func lane_at(i:int)->int:
 func award(value:int):
 	if value<=rank_now:return
 	rank_now=value
-	reward_time=1.2
+	reward_time=1.0
 	if value>progress(selected):
 		config.set_value("rank",tracks[selected].id,value)
 		config.set_value("best",tracks[selected].id,maxi(score,best(selected)))
@@ -367,6 +367,7 @@ func _process(delta):
 		if reply!="": receive(JSON.parse_string(reply))
 		if loading<3 and (autoplay>=3 or warm_cursor>=3):next_map()
 	var viewport_size := get_viewport_rect().size
+	if screen=="victory":reward_time=maxf(0,reward_time-delta)
 	var redraw := fade > 0 or screen=="victory"
 	if screen=="menu":
 		if confirm_remove>=0 and Time.get_ticks_msec()>=confirm_remove_at:
@@ -395,7 +396,6 @@ func _process(delta):
 			break_left=maxf(0,break_left-delta)
 			if break_left<=0.00001:
 				break_left=0
-				reward_time=0
 				stage_index+=1
 				new_pass()
 			queue_redraw()
@@ -851,6 +851,7 @@ func _draw():
 	var h := size.y/4
 	if screen!="play":
 		draw_menu()
+		if screen=="victory" and reward_time>0:draw_progress()
 		if fade>0:
 			draw_rect(Rect2(Vector2.ZERO,size),Color(INK,fade*3))
 		return
@@ -1284,36 +1285,31 @@ func draw_reward_particles(origin:Vector2,u:float,is_crown:bool,span:float):
 			draw_line(pt-v*sz*1.4,pt+v*sz*1.4,col,maxf(1.3,sz*0.85),true)
 
 func draw_progress():
-	var sr := safe_rect()
-	var top := hud_top()
-	var rank := rank_now
-	var rt:=reward_time
-	var pop_u:=1.0-break_left/0.85 if break_left>0 else 1.0-rt/1.2
-	var is_crown:=rank>=4
-	if rt > 0.0 and rank > 0:
-		var u := pop_u
-		var fade := clampf(minf(u/0.14,(1.0-u)/0.34),0.0,1.0)
-		var bounce := 1.0+0.42*sin(clampf(u/0.28,0.0,1.0)*PI)
-		var span := clampf(minf(sr.size.x,sr.size.y)*0.26,78.0,136.0)
-		var origin_y := minf(top+62.0+span*0.62,size.y*0.36)
-		if is_short_layout():
-			origin_y = top+62.0+minf(span*0.54,64.0)
-		var origin := Vector2(sr.get_center().x,origin_y-u*12.0)
-		draw_reward_particles(origin,u,is_crown,span)
-		var emb_r := clampf(span*0.24,18.0,30.0)*bounce
-		draw_circle(origin,emb_r*1.55,Color(INK,0.52*fade),true,-1,true)
-		draw_circle(origin,emb_r*1.18,Color(GOLD if not is_crown else MINT,0.22*fade),true,-1,true)
-		if is_crown:
-			draw_crown_shape(origin,emb_r*0.92,Color(GOLD,fade),fade > 0.25)
-		else:
-			draw_star_shape(origin,emb_r,Color(GOLD,fade),u*0.24*(1.0-u))
-		var lbl := ("CROWN %d!" % (rank-3)) if is_crown else ("STAR %d!" % rank)
-		if rank == 6:
-			lbl = "ALL CROWNS!"
-		var lw := maxf(108.0,ThemeDB.fallback_font.get_string_size(lbl,HORIZONTAL_ALIGNMENT_LEFT,-1,13).x+28.0)
-		var lr := Rect2(origin.x-lw*0.5,origin.y+emb_r+10.0,lw,26.0)
-		pill(lr,Color(INK,0.82*fade),13,Color(GOLD if not is_crown else MINT,0.48*fade),1)
-		text_in(lbl,lr,lr.position.y+17.5,13,Color(GOLD if is_crown else Color.WHITE,fade))
+	var cx:=safe_rect().get_center().x
+	var y:=hud_top()+64.0
+	var r:=7.5
+	var t:=clampf(1.0-reward_time,0,1)
+	var slot:=rank_now-1
+	var pulse:=clampf((t-.85)/.15,0,1)
+	pill(Rect2(cx-68,y-12,136,24),Color(INK,.84),12)
+	draw_rank_strip(cx,y,rank_now-1 if t<.85 else rank_now,r,slot if t>=.85 and t<1.0 else -1,pulse*.30)
+	if slot<0 or t>=.85:return
+	var goal:=Vector2(cx+(slot-2.5)*2.62*r+(-.775 if slot<3 else .775)*r,y)
+	var origin:=Vector2(cx,y+(27 if is_short_layout() else 39))
+	var fly:=smoothstep(.40,.85,t)
+	var p:=origin.lerp(goal,fly)+Vector2(0,-16*sin(PI*fly))
+	var pop:=.55+.45*smoothstep(0,.14,t)+.32*sin(PI*clampf(t/.33,0,1))
+	var radius:=lerpf((19.0 if is_short_layout() else 24.0)*pop,r,fly)
+	var col:=GOLD if slot<3 else MINT
+	for i in range(5,0,-1):
+		draw_circle(p,radius*(1+.16*i),Color(col,.085*(1-fly)),true,-1,true)
+	if t<.5:draw_reward_particles(origin,t*2,slot>=3,52)
+	if slot<3:
+		draw_star_shape(p,radius*1.12,INK)
+		draw_star_shape(p,radius,GOLD)
+	else:
+		draw_crown_shape(p,radius*1.12,INK,false)
+		draw_crown_shape(p,radius,GOLD,true)
 
 func draw_stat_pills(cx:float,y:float,max_w:float,include_best:bool,is_new_best:bool):
 	var items := []

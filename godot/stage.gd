@@ -73,7 +73,7 @@ const CARD_BG = Color("142038")
 const CARD_SEL = Color("192744")
 const BTN_SEC = Color("1d2c48")
 const MUTED = Color("334366")
-const STUDIO_VERSION = "v1.4.1"
+const STUDIO_VERSION = "v1.4.2"
 
 const SPEED = [1.0,1.2,1.45]
 var stage_index := 0
@@ -199,6 +199,13 @@ func check_rank():
 	else:
 		break_left=0.85
 
+var distances:=PackedFloat64Array()
+
+func distance_to(index:int)->float:
+	if selected<3 or distances.is_empty():return pos-index
+	var k:=clampi(floori(pos),0,distances.size()-2)
+	return lerpf(distances[k],distances[k+1],pos-k)-distances[index]
+
 func new_pass():
 	note=0
 	row=0
@@ -207,6 +214,11 @@ func new_pass():
 	pos=0
 	var speed:float=SPEED[stage_index]
 	if selected>=3:
+		distances.resize(chart.times.size())
+		distances[0]=0
+		for k in range(1,distances.size()):
+			var pace:=minf(6.8,settings[0]+mini(32,k)*settings[1]/100.0)
+			distances[k]=distances[k-1]+maxf(1.0,pace*(chart.times[k]-chart.times[k-1]))
 		music.pitch_scale=speed
 		compensation.pitch_scale=1.0/speed
 		AudioServer.set_bus_effect_enabled(AudioServer.get_bus_index(music.bus),0,stage_index>0)
@@ -296,7 +308,7 @@ func _ready():
 	if config.load("user://studio.cfg")!=OK and FileAccess.file_exists("user://studio.cfg.tmp"):
 		config.load("user://studio.cfg.tmp")
 	migrate_scores()
-	map_index.load("user://maps5.cfg")
+	map_index.load("user://maps8.cfg")
 	settings = config.get_value("play","settings",settings)
 	for i in TITLE.size():
 		tracks.append({"name":TITLE[i],"id":TITLE[i],"level":["Easy","Medium","Hard"][i],"colors":PAIRS[i]})
@@ -338,7 +350,7 @@ func _process(delta):
 				tracks[i].level=bpm
 				map_index.set_value("maps",tracks[i].id,[tracks[i].get("modified",0),bpm])
 				if screen=="menu" and (i%40==0 or i==tracks.size()-1) and not OS.get_cmdline_args().has("--script"):
-					map_index.save("user://maps5.cfg")
+					map_index.save("user://maps8.cfg")
 				if i==autoplay and screen=="menu":
 					music.stream=result.stream
 					chart=result
@@ -400,7 +412,7 @@ func _process(delta):
 			finished_fingers.clear()
 		check_rank()
 		resume_grace=maxf(0,resume_grace-delta)
-		if resume_grace<=0 and note<count_notes() and HEAD+pos-row > 4:
+		if resume_grace<=0 and note<count_notes() and HEAD+distance_to(row) > 4:
 			finish()
 	age_hits(delta)
 	queue_redraw()
@@ -751,7 +763,7 @@ func press(id:int,p:Vector2):
 	if not running or paused or screen!="play" or note>=count_notes() or holds.has(id):return
 	var lane:=lane_at(note)
 	var long_key:=is_hold(note)
-	var offset := p.y*4/size.y-(HEAD+pos-row)
+	var offset := p.y*4/size.y-(HEAD+distance_to(row))
 	if note==0 and pos < -0.75:return
 	if resume_grace>0 and int(p.x*4/size.x)!=lane:return
 	if id>=0 and (int(p.x*4/size.x)!=lane or offset < (-1.08 if long_key else -0.08) or (offset>1.08 and resume_grace<=0)):
@@ -830,7 +842,7 @@ func feedback(hit:Dictionary,w:float,h:float):
 	var p:Vector2 = hit.point
 	var span := minf(w,h*0.72)
 	if not hit.release:
-		draw_rect(Rect2(hit.lane*w,(HEAD+pos-hit.row)*h,w,h),Color(BLUE,.56*fade))
+		draw_rect(Rect2(hit.lane*w,(HEAD+distance_to(hit.row))*h,w,h),Color(BLUE,.56*fade))
 		draw_circle(p,maxf(8.0,span*.12)*(1-u),Color(Color.WHITE,1-u),true,-1,true)
 	var radius := span*(.09+.28*ease)
 	if hit.release:
@@ -862,14 +874,15 @@ func _draw():
 	var next := row
 	for i in range(note,mini(note+7,count_notes())):
 		var x:float = lane_at(i)*w
-		var y := (HEAD+pos-next)*h
+		var y := (HEAD+distance_to(next))*h
 		var long_key := is_hold(i)
+		var top_y:float=(HEAD+1+distance_to(next+(2 if long_key else 1)))*h
 		if y+h < 0:
 			break
 		if not long_key:
-			draw_rect(Rect2(x,roundf(y),w,roundf(y+h)-roundf(y)),Color("050914"))
+			draw_rect(Rect2(x,roundf(top_y),w,roundf(y+h)-roundf(top_y)),Color("050914"))
 		if long_key:
-			draw_rect(Rect2(x,roundf(y-h),w,roundf(y+h)-roundf(y-h)),INK)
+			draw_rect(Rect2(x,roundf(top_y),w,roundf(y+h)-roundf(top_y)),INK)
 			var cx := x+w/2
 			var rail_top := y-h*.86
 			var rail_bot := y+h*.5
@@ -883,17 +896,18 @@ func _draw():
 	for id in holds:
 		var key:Dictionary = holds[id]
 		var p:Vector2 = key.point
-		var top:float = (HEAD+pos-key.row-1)*h
+		var top:float = (HEAD+1+distance_to(key.row+2))*h
+		var bottom:float=(HEAD+1+distance_to(key.row))*h
 		var left:float = key.lane*w
-		draw_rect(Rect2(left,roundf(top),w,roundf(top+2*h)-roundf(top)),INK)
+		draw_rect(Rect2(left,roundf(top),w,roundf(bottom)-roundf(top)),INK)
 		if p.y > top+12:
 			var cx := left+w/2
 			var rail_top := top+h*.14
-			var rail_end := minf(p.y,top+2*h-10)
+			var rail_end := minf(p.y,bottom-10)
 			if rail_end > rail_top:
 				draw_line(Vector2(cx,rail_top),Vector2(cx,rail_end),Color(SKY,.32),3.5,true)
 				draw_circle(Vector2(cx,rail_top),maxf(4.0,unit_r*.22),Color(MINT,.85),true,-1,true)
-		dome(left,w,p,top+2*h,h)
+		dome(left,w,p,bottom,h)
 	var pause_r := hud_pause_rect()
 	draw_circle(pause_r.get_center(),17,Color(INK,.84),true,-1,true)
 	var pc := pause_r.get_center()
@@ -1956,7 +1970,7 @@ func receive(data:Dictionary):
 static func analyze_file(path:String,rate:float)->Dictionary:
 	var stream=AudioStreamMP3.load_from_file(path)
 	if stream==null or stream.get_length()<0.1:return {}
-	var cache:="user://map7-"+FileAccess.get_sha256(path)+".bin"
+	var cache:="user://map8-"+FileAccess.get_sha256(path)+".bin"
 	if FileAccess.file_exists(cache):
 		var file:=FileAccess.open(cache,FileAccess.READ)
 		if file:
@@ -2029,6 +2043,7 @@ static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:flo
 	var lanes:=PackedByteArray()
 	var holds:=PackedByteArray()
 	var period:=25
+	var last_hold:=-7
 	var tick:=0
 	var window:=-1
 	var total:=0.0
@@ -2049,6 +2064,8 @@ static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:flo
 		if energy[tick]<peak*0.025:
 			tick+=1
 			continue
+		var dense:=not pitch.is_empty()
+		var spacing:=clampi(roundi(period/2.0),11,16) if dense else period
 		var center:=-1
 		var strength:=0.0
 		var floor_level:=0.0
@@ -2056,14 +2073,16 @@ static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:flo
 		var stop:=mini(energy.size(),tick+13)
 		for k in range(start,stop):floor_level+=flux[k]
 		floor_level/=stop-start
-		for k in range(maxi(previous+13,tick-6) if previous>=0 else tick,mini(energy.size(),tick+8)):
-			if flux[k]<maxf(peak*.012,floor_level*1.20):continue
+		for k in range(maxi(previous+(10 if dense else 13),tick-6) if previous>=0 else tick,mini(energy.size(),tick+(5 if dense else 8))):
+			if flux[k]<maxf(peak*.012,floor_level*(.82 if dense else 1.20)):continue
 			if k>0 and flux[k]<flux[k-1]:continue
 			if k+1<flux.size() and flux[k]<flux[k+1]:continue
 			var onset:=flux[k]/(1.0+absf(tick-k)*0.16)
 			if onset>strength:
 				strength=onset
 				center=k
+		if center<0 and dense and previous>=0 and energy[tick]>peak*.055:
+			center=tick
 		if center<0:
 			tick+=6
 			continue
@@ -2076,17 +2095,18 @@ static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:flo
 			var stable:=0
 			var end:=first
 			for k in range(first,pitch.size()):
-				if energy[k]<peak*.025:break
+				if energy[k]<peak*.035 or (k>first+6 and flux[k]>maxf(floor_level*2.3,strength*.85)):break
 				if abs(pitch[k]-base)<=1:
 					stable+=1
 					misses=0
 					end=k
 				else:misses+=1
-				if misses>=5:break
-			if stable>strongest_run and stable>=(end-first+1)*.65:
+				if misses>=3:break
+			if stable>strongest_run and stable>=(end-first+1)*.80:
 				strongest_run=stable
 				tail=end+1
-		var sustained:=tail-center>=23
+		var sustained:=tail-center>=25 and tail-center<=85 and lanes.size()>=6 and lanes.size()-last_hold>=7
+		if sustained:last_hold=lanes.size()
 		seed=(seed*31+int(strength*500)+center)%65521
 		var lane:=seed%4
 		if lanes.size()>0:
@@ -2102,7 +2122,7 @@ static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:flo
 			previous=tail
 			times.append(previous*step)
 		total+=period*step
-		tick=previous+13 if sustained else previous+period
+		tick=previous+spacing
 	if lanes.is_empty():return {}
 	# Very short clips still need three separate targets.
 	if lanes.size()<3 and energy.size()>=3:

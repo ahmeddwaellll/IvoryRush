@@ -442,9 +442,6 @@ func _input(event):
 		menu_input(event)
 		return
 	if event is InputEventScreenTouch and event.pressed:
-		if hud_back_rect().has_point(event.position):
-			home()
-			return
 		if hud_pause_rect().has_point(event.position):
 			pause_game()
 			return
@@ -857,8 +854,6 @@ func _draw():
 	draw_texture_rect(wash,Rect2(Vector2.ZERO,size),false)
 	for i in range(1,4):
 		draw_line(Vector2(i*w,0),Vector2(i*w,size.y),Color(1,1,1,.52),1)
-	var line_y := HEAD*h
-	draw_line(Vector2(0,line_y),Vector2(size.x,line_y),Color(INK,.08),1.5)
 	var next := row
 	for i in range(note,mini(note+7,count_notes())):
 		var x:float = lane_at(i)*w
@@ -867,10 +862,10 @@ func _draw():
 		if y+h < 0:
 			break
 		if not long_key:
-			pill(Rect2(x+1,y+1,w-2,h-2),Color("050914"),6,Color(1,1,1,.08),1)
+			pill(Rect2(x,y,w,h),Color("050914"),1,Color(1,1,1,.08),1)
 			draw_line(Vector2(x+8,y+5),Vector2(x+w-8,y+5),Color(1,1,1,.12),1.5,true)
 		if long_key:
-			pill(Rect2(x+1,y-h+1,w-2,2*h-2),INK,6,Color(SKY,.22),1)
+			pill(Rect2(x,y-h,w,2*h),INK,1,Color(SKY,.22),1)
 			var cx := x+w/2
 			var rail_top := y-h*.86
 			var rail_bot := y+h*.5
@@ -886,7 +881,7 @@ func _draw():
 		var p:Vector2 = key.point
 		var top:float = (HEAD+pos-key.row-1)*h
 		var left:float = key.lane*w
-		pill(Rect2(left+1,top+1,w-2,2*h-2),INK,6,Color(MINT,.32),1)
+		pill(Rect2(left,top,w,2*h),INK,1,Color(MINT,.32),1)
 		if p.y > top+12:
 			var cx := left+w/2
 			var rail_top := top+h*.14
@@ -895,12 +890,8 @@ func _draw():
 				draw_line(Vector2(cx,rail_top),Vector2(cx,rail_end),Color(SKY,.32),3.5,true)
 				draw_circle(Vector2(cx,rail_top),maxf(4.0,unit_r*.22),Color(MINT,.85),true,-1,true)
 		dome(left,w,p,top+2*h,h)
-	var back_r := hud_back_rect()
 	var pause_r := hud_pause_rect()
-	pill(back_r,Color(INK,.86),23,Color(1,1,1,.14),1)
-	pill(pause_r,Color(INK,.86),23,Color(1,1,1,.14),1)
-	var bc := back_r.get_center()
-	draw_polyline(PackedVector2Array([bc+Vector2(4,-8),bc+Vector2(-4,0),bc+Vector2(4,8)]),Color.WHITE,3,true)
+	draw_circle(pause_r.get_center(),17,Color(INK,.84),true,-1,true)
 	var pc := pause_r.get_center()
 	for dx in [-4.5,4.5]:
 		draw_line(pc+Vector2(dx,-8),pc+Vector2(dx,8),Color.WHITE,4,true)
@@ -946,11 +937,11 @@ func dome(left:float,w:float,p:Vector2,bottom:float,tile_h:float=-1.0):
 	var arc:Dictionary=arcs[lane]
 	var fill:PackedVector2Array=arc.curve.duplicate()
 	var colors:=PackedColorArray()
-	for pt in fill:colors.append(Color("28a5ff").lerp(Color("1258df"),pt.y/span))
+	for pt in fill:colors.append(Color("54d4ff").lerp(Color("2379ef"),pt.y/span))
 	fill.append(Vector2(inner_r,span))
 	fill.append(Vector2(inner_l,span))
-	colors.append(Color("0b3696"))
-	colors.append(Color("0b3696"))
+	colors.append(Color("184ab7"))
+	colors.append(Color("184ab7"))
 	draw_set_transform(Vector2(0,p.y))
 	draw_polygon(fill,colors)
 	for j in 5:draw_polyline(arc.layers[j],Color(MINT,.07+j*.032),4.0,true)
@@ -1043,7 +1034,7 @@ func begin(i:int):
 	selected=i
 	previous_best=best(i)
 	var colors = tracks[i].colors
-	wash.gradient.colors=PackedColorArray([Color(colors[0]).lightened(.55),Color(colors[1]).lightened(.62)])
+	wash.gradient.colors=PackedColorArray([Color("78caff").lerp(Color(colors[0]),.08),Color("d2eeff").lerp(Color(colors[1]),.06)])
 	score=0
 	score_text="0"
 	precision=0
@@ -1327,54 +1318,17 @@ func draw_progress():
 	var sr := safe_rect()
 	var top := hud_top()
 	var rank := rank_now
-	var stg := stage_index
-	var rt := reward_time
-	var cmb := combo
-	var acc := accuracy()
-	var pop_u := clampf(1.0-rt/1.2,0.0,1.0) if rt > 0.0 else 1.0
-	var pop_slot := rank-1 if (rt > 0.0 and rank > 0) else -1
-	var is_crown := rank >= 4
-	var strip_r := 5.6 if is_short_layout() else 6.2
-	var stage_w := 36.0
-	var icons_w := rank_strip_width(strip_r)
-	var strip_w := stage_w + icons_w + 18.0
-	var strip_h := 24.0 if is_short_layout() else 28.0
-	var strip_y := top + (52.0 if is_short_layout() else 58.0)
-	var strip_rect := Rect2(sr.get_center().x-strip_w*0.5,strip_y,strip_w,strip_h)
-	var border_col := Color(GOLD if is_crown else MINT,0.52*(1.0-pop_u*0.5)) if rt > 0.0 else Color(1,1,1,.14)
-	pill(strip_rect,Color(INK,.82),int(strip_h*0.5),border_col,1)
-	var s_dots_x := strip_rect.position.x+14.0
-	var s_dots_y := strip_rect.get_center().y
-	for i in 3:
-		var dc := Color(MINT if i < stg else (GOLD if i == stg else Color("3b4d70")))
-		draw_circle(Vector2(s_dots_x+i*8.5,s_dots_y),2.7 if i == stg else 2.2,dc,true,-1,true)
-	var sep_x := strip_rect.position.x+stage_w+4.0
-	draw_line(Vector2(sep_x,strip_rect.position.y+6.0),Vector2(sep_x,strip_rect.end.y-6.0),Color(1,1,1,.16),1.0,true)
-	var icons_cx := sep_x+(strip_rect.end.x-sep_x)*0.5-1.0
-	draw_rank_strip(icons_cx,s_dots_y,rank,strip_r,pop_slot,pop_u)
-	if cmb >= 2:
-		var c_str := "x%d" % cmb
-		var cw := maxf(54.0,ThemeDB.fallback_font.get_string_size(c_str,HORIZONTAL_ALIGNMENT_LEFT,-1,13).x+22.0)
-		var cr := Rect2(minf(sr.end.x-cw-14.0,strip_rect.end.x+8.0),strip_y,cw,strip_h)
-		if cr.position.x >= strip_rect.end.x+4.0:
-			var hot := cmb >= 25
-			pill(cr,Color(INK,.80),int(strip_h*0.5),Color(GOLD if hot else MINT,.38),1)
-			text_in(c_str,cr,cr.position.y+strip_h*0.5+4.5,13,GOLD if hot else MINT)
-	if acc >= 0.0:
-		var a_str := format_acc(acc)
-		var aw := maxf(52.0,ThemeDB.fallback_font.get_string_size(a_str,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x+18.0)
-		var ar := Rect2(maxf(sr.position.x+14.0,strip_rect.position.x-aw-8.0),strip_y,aw,strip_h)
-		if ar.end.x <= strip_rect.position.x-4.0:
-			pill(ar,Color(INK,.80),int(strip_h*0.5),Color(SKY,.22),1)
-			text_in(a_str,ar,ar.position.y+strip_h*0.5+4.2,12,SKY)
+	var rt:=reward_time
+	var pop_u:=1.0-rt/1.2
+	var is_crown:=rank>=4
 	if rt > 0.0 and rank > 0:
 		var u := pop_u
 		var fade := clampf(minf(u/0.14,(1.0-u)/0.34),0.0,1.0)
 		var bounce := 1.0+0.42*sin(clampf(u/0.28,0.0,1.0)*PI)
 		var span := clampf(minf(sr.size.x,sr.size.y)*0.26,78.0,136.0)
-		var origin_y := minf(strip_rect.end.y+span*0.62,size.y*0.36)
+		var origin_y := minf(top+62.0+span*0.62,size.y*0.36)
 		if is_short_layout():
-			origin_y = strip_rect.end.y+minf(span*0.54,64.0)
+			origin_y = top+62.0+minf(span*0.54,64.0)
 		var origin := Vector2(sr.get_center().x,origin_y-u*12.0)
 		draw_reward_particles(origin,u,is_crown,span)
 		var emb_r := clampf(span*0.24,18.0,30.0)*bounce

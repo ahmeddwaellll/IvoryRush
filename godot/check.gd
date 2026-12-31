@@ -399,7 +399,8 @@ func exercise_shell(stage):
 	assert(action_button(stage, 0, 2).y > 0 and action_button(stage, 0, 2).y < stage.size.y)
 	touch_at(stage, action_button(stage, 0, 2))
 	assert(stage.screen == "play" and not stage.paused)
-	touch_at(stage, home_button(stage))
+	touch_at(stage,pause_button(stage))
+	touch_at(stage,action_button(stage,1,2))
 	assert(stage.screen == "menu" and not stage.running and not stage.paused)
 	return true
 

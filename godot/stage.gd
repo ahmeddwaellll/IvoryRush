@@ -867,10 +867,9 @@ func _draw():
 		if y+h < 0:
 			break
 		if not long_key:
-			pill(Rect2(x,y,w,h),Color("050914"),1,Color(1,1,1,.08),1)
-			draw_line(Vector2(x+8,y+5),Vector2(x+w-8,y+5),Color(1,1,1,.12),1.5,true)
+			draw_rect(Rect2(x,roundf(y),w,roundf(y+h)-roundf(y)),Color("050914"))
 		if long_key:
-			pill(Rect2(x,y-h,w,2*h),INK,1,Color(SKY,.22),1)
+			draw_rect(Rect2(x,roundf(y-h),w,roundf(y+h)-roundf(y-h)),INK)
 			var cx := x+w/2
 			var rail_top := y-h*.86
 			var rail_bot := y+h*.5
@@ -886,7 +885,7 @@ func _draw():
 		var p:Vector2 = key.point
 		var top:float = (HEAD+pos-key.row-1)*h
 		var left:float = key.lane*w
-		pill(Rect2(left,top,w,2*h),INK,1,Color(MINT,.32),1)
+		draw_rect(Rect2(left,roundf(top),w,roundf(top+2*h)-roundf(top)),INK)
 		if p.y > top+12:
 			var cx := left+w/2
 			var rail_top := top+h*.14
@@ -1324,7 +1323,7 @@ func draw_progress():
 	var top := hud_top()
 	var rank := rank_now
 	var rt:=reward_time
-	var pop_u:=1.0-rt/1.2
+	var pop_u:=1.0-break_left/0.85 if break_left>0 else 1.0-rt/1.2
 	var is_crown:=rank>=4
 	if rt > 0.0 and rank > 0:
 		var u := pop_u

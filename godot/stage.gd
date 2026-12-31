@@ -456,10 +456,10 @@ func _input(event):
 				pause_game()
 			else:
 				if holds.has(event.index):
-					holds[event.index].point = event.position
+					holds[event.index].point.y = event.position.y
 				lift(event.index)
 	elif event is InputEventScreenDrag and holds.has(event.index):
-		holds[event.index].point = event.position
+		holds[event.index].point.y = event.position.y
 
 func lift(id:int):
 	if holds.has(id):
@@ -763,7 +763,7 @@ func press(id:int,p:Vector2):
 		else:
 			pending.append({"voice":voice,"at":Time.get_ticks_msec()+settings[2]})
 	if long_key:
-		holds[id] = {"lane":lane,"row":row,"point":p,"until":row+1.0 if selected>=3 else maxf(pos+0.45,row+1.0)}
+		holds[id] = {"lane":lane,"row":row,"point":Vector2((lane+0.5)*size.x/4,p.y),"until":row+1.0 if selected>=3 else maxf(pos+0.45,row+1.0)}
 	else:
 		hits.append({"lane":lane,"row":row,"point":p,"age":0.0,"duration":0.16,"release":false})
 	row += 2 if long_key else 1

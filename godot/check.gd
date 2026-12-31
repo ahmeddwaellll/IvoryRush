@@ -462,7 +462,7 @@ func test_holds(stage):
 	stage._input(move)
 	for frame in 24:
 		stage._process(1.0 / 120.0)
-	assert(stage.holds[3].point == dragged)
+	assert(stage.holds[3].point == Vector2(fixed.x,dragged.y))
 	assert(stage.running)
 	var released := Vector2(stage.size.x * 0.42, stage.size.y * 0.71)
 	var up := InputEventScreenTouch.new()
@@ -471,7 +471,7 @@ func test_holds(stage):
 	up.pressed = false
 	stage._input(up)
 	assert(stage.holds.is_empty() and stage.running)
-	assert(stage.hits.back().release and stage.hits.back().point == released)
+	assert(stage.hits.back().release and stage.hits.back().point == Vector2(fixed.x,released.y))
 	await process_frame
 	stage._process(0.34)
 	assert(stage.hits.is_empty())

@@ -13,6 +13,7 @@ const TUNES = [NOTES,[57,64,69,72,71,64,67,62,59,66,74,71,67,62,64,60,57,60,64,7
 const PAIRS = [["ffbd86","964478"],["67ead3","17509b"],["eba8ff","5633b7"]]
 var screen := "menu"
 var config := ConfigFile.new()
+var map_index:=ConfigFile.new()
 var selected := 0
 var tracks := []
 var scroll := 0.0
@@ -30,7 +31,6 @@ var busy := false
 var loading := -1
 var music := AudioStreamPlayer.new()
 var interval := 0.5
-var phase := 0.0
 var clock := 0.0
 var completed := false
 var size := Vector2(400,860)
@@ -45,6 +45,7 @@ var finished_fingers := []
 var sounds := {}
 var voices := []
 var styles := {}
+var arcs:={}
 var score_width:=96.0
 var score_text := "0"
 var wash := GradientTexture2D.new()
@@ -58,6 +59,21 @@ var suspended_at := 0
 var insets_at := -1
 var insets_value := Vector4.ZERO
 var density := 1.0
+var search_query := ""
+var search_focused := false
+var sort_mode := 0
+var confirm_remove := -1
+var confirm_remove_at := 0
+
+const SORT_LABELS = ["Order","Name","Rank","Best","Time"]
+const GOLD = Color("ffda80")
+const GOLD_DEEP = Color("f5b942")
+const CORAL = Color("ff7b89")
+const CARD_BG = Color("142038")
+const CARD_SEL = Color("192744")
+const BTN_SEC = Color("1d2c48")
+const MUTED = Color("334366")
+const STUDIO_VERSION = "v1.4.0"
 
 const SPEED = [1.0,1.2,1.45]
 var stage_index := 0
@@ -67,9 +83,79 @@ var break_left := 0.0
 var max_combo := 0
 var combo := 0
 var precision := 0.0
+var final_delay:=0.0
+var animation_tick:=0.0
 var scanning := false
+var warm_cursor := -1
+var autoplay := -1
+var discarded := false
+var failed_maps := 0
+
+func import_action(action:String,i:int=-1):
+	if plugin==null:
+		message="Folder access requires Android."
+		queue_redraw()
+		return
+	if action=="cancel":
+		discarded=loading>=3
+		warm_cursor=-1
+		scanning=false
+		autoplay=-1
+		busy=false
+		plugin.cancelScan()
+		message="Import stopped."
+	elif action=="remove":
+		if i<3 or i>=tracks.size():return
+		plugin.removeSong(tracks[i].uri)
+		if i==loading:discarded=true
+		elif i<loading:loading-=1
+		if i<warm_cursor:warm_cursor-=1
+		tracks.remove_at(i)
+		track_index.clear()
+		cached_art.clear()
+		for j in range(3,tracks.size()):
+			track_index[tracks[j].uri]=j
+			if tracks[j].has("art"):cached_art.append(j)
+		scroll=minf(scroll,max_scroll())
+		message="Removed from library."
+	else:
+		warm_cursor=-1
+		scanning=true
+		message="Scanning MP3 files..."
+		match action:
+			"song":plugin.pickSongs()
+			"folder":plugin.choose()
+			"rescan":plugin.restore()
+	queue_redraw()
+
+func next_map():
+	if plugin==null or screen!="menu" or loading>=3 or analysis.is_started():return
+	if autoplay>=3:
+		loading=autoplay
+		busy=true
+		message="Reading audio and cover..."
+	elif warm_cursor>=3:
+		var stop:=mini(warm_cursor+64,tracks.size())
+		while warm_cursor<stop:
+			var i:=warm_cursor
+			warm_cursor+=1
+			if tracks[i].level=="Local":
+				loading=i
+				message="Mapping %d / %d"%[i-2,tracks.size()-3]
+				break
+		if loading<3 and warm_cursor>=tracks.size():
+			warm_cursor=-1
+			scanning=false
+			message=("1 MP3 track" if tracks.size()==4 else "%d MP3 tracks"%(tracks.size()-3)) if not failed_maps else "%d unreadable tracks"%failed_maps
+	if loading>=3:
+		discarded=false
+		plugin.prepare(tracks[loading].uri)
+	queue_redraw()
+
 var note := 0
 var chart := {}
+var lead_row:=0.0
+var resume_grace:=0.0
 var resume_screen := "play"
 var audio_done := false
 var compensation := AudioEffectPitchShift.new()
@@ -99,10 +185,13 @@ func check_rank():
 	if not running or paused or screen!="play" or not holds.is_empty():return
 	var n:=count_notes()
 	if note<n:
-		if stage_index==0:award(int(3.0*note/n))
-		elif stage_index==1 and note*2>=n:award(4)
+		var fraction:=float(note)/n
+		if selected>=3 and n>3 and music.stream!=null and music.stream.get_length()>0:
+			fraction=minf(0.999,chart.times[maxi(0,row-1)]/music.stream.get_length())
+		if stage_index==0:award(int(3.0*fraction))
+		elif stage_index==1 and fraction>=0.5:award(4)
 		return
-	if selected>=3 and not audio_done:return
+	if selected>=3 and (not audio_done or final_delay>0):return
 	award([3,5,6][stage_index])
 	if stage_index==2:
 		completed=true
@@ -123,7 +212,9 @@ func new_pass():
 		music.pitch_scale=speed
 		compensation.pitch_scale=1.0/speed
 		AudioServer.set_bus_effect_enabled(AudioServer.get_bus_index(music.bus),0,stage_index>0)
-		pos=minf(-2.0,-chart.times[0]/interval-2.0)
+		var latency_seconds:=latency+float(settings[2])/1000.0+(0.023 if stage_index>0 else 0.0)
+		lead_row=-(chart.times[0]+latency_seconds*speed)/(chart.times[1]-chart.times[0])
+		pos=lead_row-2.0
 		clock=-0.75
 	elif stage_index>0:
 		pos=-2.0
@@ -132,16 +223,19 @@ func new_pass():
 func update_clock(delta:float):
 	var speed:float=SPEED[stage_index]
 	if selected<3:
-		pos+=delta*speed*minf(6.8,settings[0]+note*settings[1]/100.0)
+		var pace:=minf(6.8,settings[0]+note*settings[1]/100.0)
+		if stage_index>0 and pos<0:pace=minf(pace,2.0/(speed*.70))
+		pos+=delta*speed*pace
 		return
 	if clock<0:
 		clock=minf(0,clock+delta)
-		pos=lerpf(-chart.times[0]/interval-2.0,-chart.times[0]/interval,1+clock/0.75)
+		pos=lerpf(lead_row-2.0,lead_row,1+clock/0.75)
 		if clock==0:
 			music.play()
 			clock=1
 		return
 	if audio_done:
+		final_delay=maxf(0,final_delay-delta)
 		pos+=delta*speed/interval
 		return
 	if not music.playing:return
@@ -166,8 +260,19 @@ func request_refresh():
 		plugin.refresh()
 
 func _exit_tree():
+	var bus:=AudioServer.get_bus_index(music.bus)
+	if bus>0:AudioServer.remove_bus(bus)
 	if analysis.is_started():
 		analysis.wait_to_finish()
+
+func migrate_scores():
+	if config.has_section_key("play","ranks_migrated"):return
+	if config.has_section("best"):
+		for id in config.get_section_keys("best"):
+			if config.has_section_key("rank",id):continue
+			var old:int=config.get_value("best",id,0)
+			config.set_value("rank",id,int(old>=25)+int(old>=50)+int(old>=100))
+	config.set_value("play","ranks_migrated",true)
 
 func _ready():
 	add_child(music)
@@ -191,7 +296,10 @@ func _ready():
 	wash.gradient = Gradient.new()
 	wash.gradient.colors = PackedColorArray([SKY,Color("d4c8fb")])
 	wash.fill_to = Vector2(0.35,1)
-	config.load("user://studio.cfg")
+	if config.load("user://studio.cfg")!=OK and FileAccess.file_exists("user://studio.cfg.tmp"):
+		config.load("user://studio.cfg.tmp")
+	migrate_scores()
+	map_index.load("user://maps.cfg")
 	settings = config.get_value("play","settings",settings)
 	for i in TITLE.size():
 		tracks.append({"name":TITLE[i],"id":TITLE[i],"level":["Easy","Medium","Hard"][i],"colors":PAIRS[i]})
@@ -221,25 +329,46 @@ func tone(n:int) -> AudioStreamWAV:
 func _process(delta):
 	if analysis.is_started() and not analysis.is_alive():
 		var result:Dictionary=analysis.wait_to_finish()
-		busy=false
-		if result.is_empty():
-			message="Cannot decode this MP3."
-			queue_redraw()
-		else:
-			music.stream=result.stream
-			chart=result
-			chart.erase("stream")
-			phase=result.phase
-			interval=result.interval
-			tracks[loading].level="%.0f BPM"%(60/interval)
-			message=""
-			begin(loading)
+		var i:=loading
 		loading=-1
+		if not discarded and i>=3 and i<tracks.size():
+			if result.is_empty():
+				message="Cannot decode this MP3."
+				failed_maps+=1
+				tracks[i].level="Unreadable"
+			else:
+				var bpm:="%.0f BPM"%(60.0/result.interval)
+				tracks[i].level=bpm
+				map_index.set_value("maps",tracks[i].id,[tracks[i].get("modified",0),bpm])
+				if screen=="menu" and (i%40==0 or i==tracks.size()-1) and not OS.get_cmdline_args().has("--script"):
+					map_index.save("user://maps.cfg")
+				if i==autoplay and screen=="menu":
+					music.stream=result.stream
+					chart=result
+					chart.erase("stream")
+					interval=result.interval
+					message=""
+					begin(i)
+		if i==autoplay:
+			autoplay=-1
+			busy=false
+		discarded=false
+		queue_redraw()
 	if plugin!=null and screen=="menu" and not analysis.is_started():
 		var reply:String=plugin.poll(loading>=3)
 		if reply!="": receive(JSON.parse_string(reply))
+		if loading<3 and (autoplay>=3 or warm_cursor>=3):next_map()
 	var viewport_size := get_viewport_rect().size
-	var redraw := fade > 0
+	var redraw := fade > 0 or screen=="victory"
+	if screen=="menu":
+		if confirm_remove>=0 and Time.get_ticks_msec()>=confirm_remove_at:
+			confirm_remove=-1
+			redraw=true
+		if busy or scanning or search_focused:
+			animation_tick-=delta
+			if animation_tick<=0:
+				animation_tick=1.0/30.0
+				redraw=true
 	fade = maxf(0,fade-delta)
 	if not running and size == viewport_size and not redraw:
 		return
@@ -269,7 +398,8 @@ func _process(delta):
 			for id in finished_fingers:lift(id)
 			finished_fingers.clear()
 		check_rank()
-		if note<count_notes() and HEAD+pos-row > 4:
+		resume_grace=maxf(0,resume_grace-delta)
+		if resume_grace<=0 and note<count_notes() and HEAD+pos-row > 4:
 			finish()
 	for i in range(hits.size()-1,-1,-1):
 		hits[i].age += delta
@@ -280,6 +410,7 @@ func _process(delta):
 func track_finished():
 	if running and selected>=3:
 		audio_done=true
+		final_delay=latency+settings[2]/1000.0+(0.023 if stage_index>0 else 0.0)
 		check_rank()
 
 func finish():
@@ -419,24 +550,95 @@ func chrome_bottom() -> float:
 
 func menu_header_bottom() -> float:
 	if is_short_layout():
-		return chrome_top() + 56.0
+		return chrome_top() + 84.0
 	var top := chrome_top()
-	var msg_h := 22.0 if message != "" else 0.0
-	return top + 178.0 + msg_h
+	var msg_h := 28.0 if (message != "" or (busy or scanning)) else 0.0
+	return top + 192.0 + msg_h
 
 func settings_btn_rect() -> Rect2:
 	var cr := menu_content_rect()
-	var bw := 100.0
-	var bh := 40.0 if is_short_layout() else 44.0
+	var bw := 82.0 if is_short_layout() else 100.0
+	var bh := 38.0 if is_short_layout() else 42.0
 	return Rect2(cr.end.x-bw,chrome_top(),bw,bh)
+
+func song_btn_rect() -> Rect2:
+	var cr := menu_content_rect()
+	if is_short_layout():
+		var fb := folder_btn_rect()
+		var bw := 78.0
+		return Rect2(fb.position.x-bw-6.0,chrome_top(),bw,fb.size.y)
+	var y := chrome_top()+96.0
+	var gap := 8.0
+	var cw := cr.size.x
+	var bw := clampf(cw*0.30,86.0,140.0)
+	return Rect2(cr.position.x,y,bw,42.0)
+
+func rescan_btn_rect() -> Rect2:
+	var cr := menu_content_rect()
+	if is_short_layout():
+		var sb := settings_btn_rect()
+		var bw := 78.0
+		return Rect2(sb.position.x-bw-6.0,chrome_top(),bw,sb.size.y)
+	var y := chrome_top()+96.0
+	var gap := 8.0
+	var cw := cr.size.x
+	var bw := clampf(cw*0.26,76.0,126.0)
+	return Rect2(cr.end.x-bw,y,bw,42.0)
+
+func cancel_btn_rect() -> Rect2:
+	return rescan_btn_rect()
 
 func folder_btn_rect() -> Rect2:
 	var cr := menu_content_rect()
 	if is_short_layout():
-		var sb := settings_btn_rect()
-		var bw := minf(200.0,cr.size.x*0.36)
-		return Rect2(sb.position.x-bw-10.0,chrome_top(),bw,sb.size.y)
-	return Rect2(cr.position.x,chrome_top()+118.0,cr.size.x,46.0)
+		var rb := rescan_btn_rect()
+		var bw := 88.0
+		return Rect2(rb.position.x-bw-6.0,chrome_top(),bw,rb.size.y)
+	var y := chrome_top()+96.0
+	var gap := 8.0
+	var sgb := song_btn_rect()
+	var rb := rescan_btn_rect()
+	return Rect2(sgb.end.x+gap,y,maxf(80.0,rb.position.x-sgb.end.x-gap*2.0),42.0)
+
+func sort_btn_rect() -> Rect2:
+	var cr := menu_content_rect()
+	if is_short_layout():
+		var y := chrome_top()+44.0
+		var bw := 98.0
+		var right_reserve := 0.0
+		if message != "" or (busy or scanning):
+			right_reserve = minf(220.0,cr.size.x*0.32)
+		return Rect2(cr.end.x-right_reserve-bw,y,bw,32.0)
+	var y := chrome_top()+146.0
+	var bw := clampf(cr.size.x*0.28,88.0,126.0)
+	return Rect2(cr.end.x-bw,y,bw,38.0)
+
+func search_bar_rect() -> Rect2:
+	var cr := menu_content_rect()
+	var sb := sort_btn_rect()
+	var gap := 8.0
+	var y := sb.position.y
+	var h := sb.size.y
+	return Rect2(cr.position.x,y,maxf(120.0,sb.position.x-cr.position.x-gap),h)
+
+func search_clear_rect() -> Rect2:
+	var bar := search_bar_rect()
+	var d := bar.size.y
+	return Rect2(bar.end.x-d,bar.position.y,d,d)
+
+func status_strip_rect() -> Rect2:
+	var cr := menu_content_rect()
+	if is_short_layout():
+		var sb := sort_btn_rect()
+		var x := sb.end.x+10.0
+		return Rect2(x,sb.position.y,maxf(0.0,cr.end.x-x),sb.size.y)
+	return Rect2(cr.position.x,chrome_top()+190.0,cr.size.x,22.0)
+
+func empty_clear_rect() -> Rect2:
+	var cr := menu_content_rect()
+	var bw := minf(164.0,cr.size.x-32.0)
+	var y := menu_header_bottom()+108.0
+	return Rect2(cr.get_center().x-bw*0.5,y,bw,40.0)
 
 func back_btn_rect() -> Rect2:
 	var max_w := 560.0
@@ -447,10 +649,10 @@ func back_btn_rect() -> Rect2:
 	return Rect2(cr.position.x,chrome_top(),92.0,bh)
 
 func menu_row_step() -> float:
-	return 100.0 if is_short_layout() else 118.0
+	return 98.0 if is_short_layout() else 116.0
 
 func menu_card_h() -> float:
-	return 88.0 if is_short_layout() else 106.0
+	return 86.0 if is_short_layout() else 104.0
 
 func track_card_rect(i:int) -> Rect2:
 	var cr := menu_content_rect()
@@ -464,13 +666,21 @@ func track_card_rect(i:int) -> Rect2:
 	return Rect2(x,y,cw,menu_card_h())
 
 func play_btn_rect(card:Rect2) -> Rect2:
-	var bw := 66.0 if card.size.x < 340.0 else 72.0
-	var bh := 38.0 if is_short_layout() else 42.0
+	var bw := 62.0 if card.size.x < 340.0 else 70.0
+	var bh := 36.0 if is_short_layout() else 40.0
 	return Rect2(card.end.x-bw-12.0,card.position.y+(card.size.y-bh)*0.5,bw,bh)
+
+func track_remove_rect(card:Rect2,orig:int=-1) -> Rect2:
+	var pb := play_btn_rect(card)
+	var armed := orig >= 0 and confirm_remove == orig and Time.get_ticks_msec() < confirm_remove_at
+	var bw := 64.0 if armed else 28.0
+	var bh := 26.0 if armed else 28.0
+	return Rect2(pb.position.x-bw-6.0,card.position.y+(card.size.y-bh)*0.5,bw,bh)
 
 func max_scroll() -> float:
 	var cols := menu_columns()
-	var rows := int(ceil(float(tracks.size())/float(cols)))
+	var count := visible_track_indices().size()
+	var rows := int(ceil(float(count)/float(cols)))
 	var list_h := rows*menu_row_step()+16.0
 	var avail := chrome_bottom()-(menu_header_bottom()+10.0)
 	return maxf(0.0,list_h-avail)
@@ -541,7 +751,8 @@ func press(id:int,p:Vector2):
 	var long_key:=is_hold(note)
 	var offset := p.y*4/size.y-(HEAD+pos-row)
 	if note==0 and pos < -0.75:return
-	if id>=0 and (int(p.x*4/size.x)!=lane or offset < (-1.08 if long_key else -0.08) or offset>1.08):
+	if resume_grace>0 and int(p.x*4/size.x)!=lane:return
+	if id>=0 and (int(p.x*4/size.x)!=lane or offset < (-1.08 if long_key else -0.08) or (offset>1.08 and resume_grace<=0)):
 		finish()
 		return
 	if selected<3:
@@ -697,6 +908,7 @@ func _draw():
 	var score_r := Rect2(safe_rect().get_center().x-score_w*0.5,hud_top()-3.0,score_w,52.0)
 	pill(score_r,Color(INK,.88),26,Color(1,1,1,.14),1)
 	draw_string(ThemeDB.fallback_font,Vector2(score_r.position.x,score_r.position.y+36.0),score_text,HORIZONTAL_ALIGNMENT_CENTER,score_r.size.x,30,Color.WHITE)
+	draw_progress()
 	for id in holds:
 		var touch:Vector2 = holds[id].point
 		var pulse := fmod(Time.get_ticks_msec()/1000.0,0.76)/0.76
@@ -709,43 +921,44 @@ func dome(left:float,w:float,p:Vector2,bottom:float,tile_h:float=-1.0):
 	var inner_w := maxf(4.0,w-2.0)
 	var inner_r := inner_l+inner_w
 	var arch_h := clampf(minf(inner_w*.46,ref_h*.34),26.0,88.0)
-	var curve := PackedVector2Array()
 	var peak := clampf(p.x-inner_l,0.01,inner_w-0.01)
-	var segs := 48
-	for i in segs+1:
-		var t := (i-segs*.5)/(segs*.5)
-		var dx := t*(peak if t<0 else inner_w-peak)
-		curve.append(Vector2(inner_l+peak+dx,p.y+arch_h*(1.0-sqrt(maxf(0.0,1.0-t*t)))))
-	var fill := curve.duplicate()
-	var colors := PackedColorArray()
 	var base := maxf(bottom-1.0,p.y+arch_h+2.0)
 	var span := maxf(1.0,base-p.y)
-	for pt in curve:
-		var u := clampf((pt.y-p.y)/span,0.0,1.0)
-		colors.append(Color("28a5ff").lerp(Color("1258df"),u))
-	fill.append(Vector2(inner_r,base))
+	var key:=Vector4(inner_l,inner_w,peak,arch_h)
+	var lane:=roundi(left/w)
+	# Reuse the local arc while the tile slides past a stationary touch.
+	if not arcs.has(lane) or arcs[lane].key!=key:
+		var curve:=PackedVector2Array()
+		var glow:=PackedVector2Array()
+		var rim:=PackedVector2Array()
+		var layers:=[]
+		for j in 5:layers.append(PackedVector2Array())
+		for i in 49:
+			var t:=(i-24.0)/24.0
+			var x:=inner_l+peak+t*(peak if t<0 else inner_w-peak)
+			var y:=arch_h*(1.0-sqrt(maxf(0.0,1.0-t*t)))
+			curve.append(Vector2(x,y))
+			if x>=inner_l+3.5 and x<=inner_r-3.5:glow.append(Vector2(x,y))
+			rim.append(Vector2(clampf(x,inner_l+1.4,inner_r-1.4),y))
+			for j in 5:
+				layers[j].append(Vector2(clampf(x,inner_l+2,inner_r-2),minf(arch_h+2,y+(5-j)*maxf(2.4,arch_h*.075))))
+		arcs[lane]={"key":key,"curve":curve,"rim":rim,"glow":glow,"layers":layers}
+	var arc:Dictionary=arcs[lane]
+	var fill:PackedVector2Array=arc.curve.duplicate()
+	var colors:=PackedColorArray()
+	for pt in fill:colors.append(Color("28a5ff").lerp(Color("1258df"),pt.y/span))
+	fill.append(Vector2(inner_r,span))
+	fill.append(Vector2(inner_l,span))
 	colors.append(Color("0b3696"))
-	fill.append(Vector2(inner_l,base))
 	colors.append(Color("0b3696"))
+	draw_set_transform(Vector2(0,p.y))
 	draw_polygon(fill,colors)
-	for j in 5:
-		var line := curve.duplicate()
-		var offset := (5-j)*maxf(2.4,arch_h*.075)
-		for k in line.size():
-			line[k].x = clampf(line[k].x,inner_l+2.0,inner_r-2.0)
-			line[k].y = minf(base,line[k].y+offset)
-		draw_polyline(line,Color(MINT,.07+j*.032),4.0,true)
-	var glow := PackedVector2Array()
-	var rim := PackedVector2Array()
-	for i in curve.size():
-		var pt := curve[i]
-		if pt.x >= inner_l+3.5 and pt.x <= inner_r-3.5:
-			glow.append(pt)
-		rim.append(Vector2(clampf(pt.x,inner_l+1.4,inner_r-1.4),pt.y))
-	if glow.size() >= 2:
-		draw_polyline(glow,Color(MINT,.16),13.0,true)
-		draw_polyline(glow,Color(SKY,.46),6.0,true)
-	draw_polyline(rim,Color("e4fff9"),2.5,true)
+	for j in 5:draw_polyline(arc.layers[j],Color(MINT,.07+j*.032),4.0,true)
+	if arc.glow.size()>=2:
+		draw_polyline(arc.glow,Color(MINT,.16),13.0,true)
+		draw_polyline(arc.glow,Color(SKY,.46),6.0,true)
+	draw_polyline(arc.rim,Color("e4fff9"),2.5,true)
+	draw_set_transform(Vector2.ZERO)
 	draw_circle(Vector2(inner_l+peak,p.y+1.5),clampf(arch_h*.26,8.0,20.0),Color(MINT,.24),true,-1,true)
 	draw_circle(Vector2(inner_l+peak,p.y+1.5),clampf(arch_h*.11,3.5,8.0),Color("e8fffa",.75),true,-1,true)
 
@@ -758,7 +971,9 @@ func best(i:int)->int:
 
 func save():
 	config.set_value("play","settings",settings)
-	if not OS.get_cmdline_args().has("--script"): config.save("user://studio.cfg")
+	if OS.get_cmdline_args().has("--script"):return
+	if config.save("user://studio.cfg.tmp")==OK:
+		DirAccess.rename_absolute("user://studio.cfg.tmp","user://studio.cfg")
 
 func change(next:String):
 	screen=next
@@ -783,13 +998,20 @@ func back():
 		for sound in pending: sound.at+=Time.get_ticks_msec()-suspended_at
 		paused=false
 		music.stream_paused=false
+		resume_grace=.3
 		change(resume_screen)
 	elif screen=="menu":
-		get_tree().quit()
+		if search_focused:
+			search_focused=false
+			hide_kbd()
+			queue_redraw()
+		elif busy or scanning:import_action("cancel")
+		else:get_tree().quit()
 	else:
 		home()
 
 func home():
+	visible_count=-1
 	music.stop()
 	music.stream=null
 	music.stream_paused=false
@@ -805,11 +1027,11 @@ func home():
 func start(i:int):
 	if busy:return
 	if i>=3 and not (music.stream!=null and screen in ["over","victory"] and selected==i):
-		loading=i
+		autoplay=i
 		busy=true
-		message="Reading audio and cover..."
+		message="Preparing song..."
 		queue_redraw()
-		plugin.prepare(tracks[i].uri)
+		next_map()
 		return
 	begin(i)
 
@@ -819,6 +1041,7 @@ func begin(i:int):
 	music.stream=keep
 	latency=AudioServer.get_output_latency()
 	selected=i
+	previous_best=best(i)
 	var colors = tracks[i].colors
 	wash.gradient.colors=PackedColorArray([Color(colors[0]).lightened(.55),Color(colors[1]).lightened(.62)])
 	score=0
@@ -830,6 +1053,7 @@ func begin(i:int):
 	max_combo=0
 	reward_time=0
 	break_left=0
+	resume_grace=0
 	running=true
 	ended=false
 	new_pass()
@@ -838,18 +1062,6 @@ func begin(i:int):
 func put(s:String,x:float,y:float,fs:int,col:Color=Color.WHITE,limit:float=-1):
 	var text := fit_text(s,limit,fs) if limit > 0 else s
 	draw_string(ThemeDB.fallback_font,Vector2(x,y),text,HORIZONTAL_ALIGNMENT_LEFT,limit,fs,col)
-
-func stars(cx:float,y:float,n:int,r:float):
-	var gap := r*2.55
-	for i in 3:
-		var center := Vector2(cx+(i-1)*gap,y)
-		var points := PackedVector2Array()
-		for j in 10:
-			points.append(center+Vector2.UP.rotated(j*PI/5)*r*(1 if j%2==0 else .48))
-		draw_colored_polygon(points,Color("ffda80") if n>=[25,50,100][i] else Color("334366"))
-
-func stars_left(x:float,y:float,n:int,r:float):
-	stars(x+r*2.55+r,y,n,r)
 
 func cover(i:int,at:Vector2,d:float):
 	var rad := int(clampf(d*.17,10.0,22.0))
@@ -887,66 +1099,535 @@ func action(rect:Rect2,caption:String,primary:=true):
 	var fs := 16 if is_short_layout() else 18
 	text_in(caption,rect,rect.position.y+rect.size.y*0.5+fs*0.35,fs,INK if primary else Color.WHITE)
 
+func ui_import(action_name:String,i:int=-1):
+	confirm_remove=-1
+	import_action(action_name,i)
+
+func track_artist(t:Dictionary) -> String:
+	var raw = t.get("artist","")
+	return "" if raw == null else str(raw).strip_edges()
+
+func track_duration(t:Dictionary) -> float:
+	var raw = t.get("duration",0.0)
+	return 0.0 if raw == null else maxf(0.0,float(raw))
+
+func format_duration(secs:float) -> String:
+	var total := int(round(secs))
+	if total <= 0:
+		return ""
+	var hrs := total / 3600
+	var mins := (total % 3600) / 60
+	var rem := total % 60
+	if hrs > 0:
+		return "%d:%02d:%02d" % [hrs,mins,rem]
+	return "%d:%02d" % [mins,rem]
+
+func format_acc(acc:float) -> String:
+	if absf(acc - round(acc)) < 0.05:
+		return "%d%%" % int(round(acc))
+	return "%.1f%%" % acc
+
+var visible_ids:Array[int]=[]
+var visible_count:=-1
+var visible_sort:=-1
+var visible_query:=""
+var previous_best:=0
+
+func visible_track_indices() -> Array[int]:
+	if tracks.size()==visible_count and sort_mode==visible_sort and search_query==visible_query:
+		return visible_ids
+	visible_count=tracks.size()
+	visible_query=search_query
+	visible_sort=sort_mode
+	var out:Array[int] = []
+	var q := search_query.strip_edges().to_lower()
+	for i in tracks.size():
+		if q != "":
+			var t:Dictionary = tracks[i]
+			var hay := (str(t.get("name",""))+" "+track_artist(t)+" "+str(t.get("level",""))).to_lower()
+			if not hay.contains(q):
+				continue
+		out.append(i)
+	# Compute expensive metadata keys once, then sort native tuples.
+	if sort_mode!=0:
+		var keyed:=[]
+		for i in out:
+			match sort_mode:
+				1:keyed.append([tracks[i].name.to_lower(),i])
+				2:keyed.append([-progress(i),-best(i),i])
+				3:keyed.append([-best(i),i])
+				4:keyed.append([-track_duration(tracks[i]),i])
+		keyed.sort()
+		for j in keyed.size():out[j]=keyed[j][-1]
+	visible_ids=out
+	return out
+
+func hide_kbd():
+	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		DisplayServer.virtual_keyboard_hide()
+
+func show_kbd():
+	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		DisplayServer.virtual_keyboard_show(search_query)
+
+func draw_star_shape(center:Vector2,r:float,col:Color,rot:float=0.0):
+	var pts := PackedVector2Array()
+	for j in 10:
+		var rad := r if j%2==0 else r*.47
+		pts.append(center+Vector2.UP.rotated(rot+j*PI/5.0)*rad)
+	draw_colored_polygon(pts,col)
+
+func draw_crown_shape(center:Vector2,r:float,col:Color,lit:bool=true):
+	var w := r*0.98
+	var h := r*0.80
+	var pts := PackedVector2Array([
+		center+Vector2(-w*0.82,h*0.72),
+		center+Vector2(-w*0.94,-h*0.30),
+		center+Vector2(-w*0.38,h*0.10),
+		center+Vector2(0.0,-h*0.90),
+		center+Vector2(w*0.38,h*0.10),
+		center+Vector2(w*0.94,-h*0.30),
+		center+Vector2(w*0.82,h*0.72)
+	])
+	draw_colored_polygon(pts,col)
+	if lit:
+		var band_y := center.y+h*0.50
+		draw_line(Vector2(center.x-w*0.62,band_y),Vector2(center.x+w*0.62,band_y),Color(1,1,1,.44),maxf(1.2,r*.15),true)
+		for p in [Vector2(-w*0.91,-h*0.36),Vector2(0.0,-h*0.96),Vector2(w*0.91,-h*0.36)]:
+			draw_circle(center+p,maxf(1.0,r*.15),Color(1,1,1,.84),true,-1,true)
+
+func draw_sparkle(center:Vector2,r:float,col:Color,rot:float=0.0):
+	var pts := PackedVector2Array()
+	for j in 8:
+		var rad := r if j%2==0 else r*.28
+		pts.append(center+Vector2.UP.rotated(rot+j*PI/4.0)*rad)
+	draw_colored_polygon(pts,col)
+
+func draw_search_icon(center:Vector2,r:float,col:Color):
+	var c := center+Vector2(-r*.18,-r*.18)
+	draw_arc(c,r*.66,0,TAU,24,col,1.8,true)
+	draw_line(c+Vector2(r*.48,r*.48),center+Vector2(r*.88,r*.88),col,1.9,true)
+
+func draw_sort_icon(center:Vector2,r:float,col:Color):
+	for i in 3:
+		var y := center.y+(i-1)*r*.52
+		var len_x := r*(1.05-i*.26)
+		draw_line(Vector2(center.x-r*.95,y),Vector2(center.x-r*.95+len_x*1.6,y),col,1.8,true)
+
+func draw_close_icon(center:Vector2,r:float,col:Color,lw:float=1.8):
+	draw_line(center+Vector2(-r,-r),center+Vector2(r,r),col,lw,true)
+	draw_line(center+Vector2(-r,r),center+Vector2(r,-r),col,lw,true)
+
+func draw_refresh_icon(center:Vector2,r:float,col:Color,angle:float=0.0):
+	draw_arc(center,r*.78,angle+0.45,angle+TAU-0.55,24,col,1.7,true)
+	var tip := center+Vector2.RIGHT.rotated(angle+TAU-0.55)*r*.78
+	var back_v := Vector2.RIGHT.rotated(angle+TAU-0.55+PI*0.65)
+	var side_v := Vector2.RIGHT.rotated(angle+TAU-0.55-PI*0.20)
+	draw_polyline(PackedVector2Array([tip+back_v*r*.42,tip,tip+side_v*r*.38]),col,1.7,true)
+
+func draw_spinner_bar(rect:Rect2,col:Color,bg:Color=Color(1,1,1,.08)):
+	var rad := int(maxf(1.0,rect.size.y*0.5))
+	pill(rect,bg,rad)
+	var t := fmod(Time.get_ticks_msec()/1000.0,1.2)/1.2
+	var seg_w := rect.size.x*0.32
+	var pos_x := lerpf(rect.position.x-seg_w,rect.end.x,t)
+	var x0 := maxf(rect.position.x,pos_x)
+	var x1 := minf(rect.end.x,pos_x+seg_w)
+	if x1 > x0+1.0:
+		pill(Rect2(x0,rect.position.y,x1-x0,rect.size.y),col,rad)
+
+func rank_strip_width(r:float) -> float:
+	var gap := r*2.62
+	var div := r*1.55
+	return gap*5.0+div+r*2.4
+
+func draw_rank_strip(cx:float,y:float,rank:int,r:float,pop_slot:int=-1,pop_u:float=0.0):
+	var gap := r*2.62
+	var div := r*1.55
+	var total_w := gap*5.0+div
+	var x0 := cx-total_w*0.5
+	var pulse := 0.0
+	if pop_slot >= 0 and pop_u < 1.0:
+		pulse = sin(clampf(pop_u/0.30,0.0,1.0)*PI)*(1.0-pop_u*0.45)
+	for i in 3:
+		var sx := x0+i*gap
+		var lit := rank > i
+		var sr := r*(1.0+0.42*pulse if pop_slot == i else 1.0)
+		if pop_slot == i and pop_u < 1.0:
+			draw_circle(Vector2(sx,y),sr*(1.55+0.45*pop_u),Color(GOLD,0.34*(1.0-pop_u)),true,-1,true)
+		draw_star_shape(Vector2(sx,y),sr,GOLD if lit else MUTED)
+	var div_x := x0+gap*2.5+div*0.5
+	draw_line(Vector2(div_x,y-r*0.62),Vector2(div_x,y+r*0.62),Color(1,1,1,.20),1.2,true)
+	for i in 3:
+		var slot := 3+i
+		var kx := x0+gap*3.0+div+i*gap
+		var lit := rank > slot
+		var kr := r*(1.0+0.45*pulse if pop_slot == slot else 1.0)
+		var ky := y-r*0.05
+		if pop_slot == slot and pop_u < 1.0:
+			draw_circle(Vector2(kx,ky),kr*(1.65+0.5*pop_u),Color(MINT if lit else GOLD,0.34*(1.0-pop_u)),true,-1,true)
+		draw_crown_shape(Vector2(kx,ky),kr*0.95,GOLD if lit else Color("2c3c5c"),lit)
+
+func draw_card_rank_badges(x:float,y:float,prog:int,r:float,best_score:int=0,limit_w:float=-1.0):
+	var gap := r*2.56
+	var next_x := x+r*2.0+gap*2.0+r*1.2
+	if prog >= 4:
+		var crowns := clampi(prog-3,1,3)
+		for i in 3:
+			var cx := x+r+i*gap
+			var lit := i < crowns
+			if lit:
+				draw_circle(Vector2(cx,y),r*1.28,Color(GOLD,.14),true,-1,true)
+			draw_crown_shape(Vector2(cx,y-r*0.05),r,GOLD if lit else Color("2c3c5c"),lit)
+		var chip_w := 34.0 if prog == 6 else 36.0
+		if limit_w <= 0.0 or next_x+chip_w <= x+limit_w:
+			var label := "3/3★" if prog < 6 else "MAX"
+			var chip_col := Color(GOLD,.20) if prog == 6 else Color(MINT,.14)
+			var txt_col := GOLD if prog == 6 else MINT
+			var cr := Rect2(next_x,y-8.5,chip_w,17.0)
+			pill(cr,chip_col,8,Color(txt_col,.35),1)
+			text_in(label,cr,cr.position.y+12.2,9,txt_col)
+			next_x += chip_w+8.0
+	else:
+		for i in 3:
+			var cx := x+r+i*gap
+			draw_star_shape(Vector2(cx,y),r,GOLD if i < prog else MUTED)
+		next_x += 4.0
+	if best_score >= 0:
+		var b_str := "Best "+str(best_score)
+		var bw := ThemeDB.fallback_font.get_string_size(b_str,HORIZONTAL_ALIGNMENT_LEFT,-1,10).x
+		if limit_w <= 0.0 or next_x+bw <= x+limit_w:
+			put(b_str,next_x,y+3.5,10,GOLD if prog == 6 else Color("8ba0c9"))
+
+func draw_reward_particles(origin:Vector2,u:float,is_crown:bool,span:float):
+	var ease := 1.0-pow(1.0-u,2.4)
+	var fade := pow(maxf(0.0,1.0-u),1.5)
+	var ring_col := GOLD if not is_crown else MINT
+	draw_arc(origin,span*(0.16+0.88*ease),0,TAU,48,Color(ring_col,0.48*fade),maxf(1.2,3.4*(1.0-u)),true)
+	draw_arc(origin,span*(0.08+0.56*ease),0,TAU,40,Color(1,1,1,0.42*fade),maxf(1.0,2.2*(1.0-u)),true)
+	var palette := [GOLD,MINT,SKY,Color.WHITE] if is_crown else [GOLD,Color("ffeaa8"),SKY,Color.WHITE]
+	var count := 18
+	for i in count:
+		var angle := -PI*0.5 + (float(i)/float(count))*TAU + sin(float(i)*2.7)*0.16
+		var speed := 0.58 + fmod(float(i)*0.37,0.62)
+		var dist := span*speed*ease
+		var drift := Vector2(cos(angle)*dist,sin(angle)*dist+span*0.26*u*u)
+		var pt := origin+drift
+		var sz := maxf(1.6,span*(0.022+fmod(float(i)*0.13,0.024))*(1.0-u*0.6))
+		var col := Color(palette[i%palette.size()],fade)
+		if i%3 == 0:
+			draw_sparkle(pt,sz*1.65,col,u*2.8+float(i))
+		elif i%3 == 1:
+			draw_circle(pt,sz,col,true,-1,true)
+		else:
+			var v := Vector2.RIGHT.rotated(angle+u*4.2)
+			draw_line(pt-v*sz*1.4,pt+v*sz*1.4,col,maxf(1.3,sz*0.85),true)
+
+func draw_progress():
+	var sr := safe_rect()
+	var top := hud_top()
+	var rank := rank_now
+	var stg := stage_index
+	var rt := reward_time
+	var cmb := combo
+	var acc := accuracy()
+	var pop_u := clampf(1.0-rt/1.2,0.0,1.0) if rt > 0.0 else 1.0
+	var pop_slot := rank-1 if (rt > 0.0 and rank > 0) else -1
+	var is_crown := rank >= 4
+	var strip_r := 5.6 if is_short_layout() else 6.2
+	var stage_w := 36.0
+	var icons_w := rank_strip_width(strip_r)
+	var strip_w := stage_w + icons_w + 18.0
+	var strip_h := 24.0 if is_short_layout() else 28.0
+	var strip_y := top + (52.0 if is_short_layout() else 58.0)
+	var strip_rect := Rect2(sr.get_center().x-strip_w*0.5,strip_y,strip_w,strip_h)
+	var border_col := Color(GOLD if is_crown else MINT,0.52*(1.0-pop_u*0.5)) if rt > 0.0 else Color(1,1,1,.14)
+	pill(strip_rect,Color(INK,.82),int(strip_h*0.5),border_col,1)
+	var s_dots_x := strip_rect.position.x+14.0
+	var s_dots_y := strip_rect.get_center().y
+	for i in 3:
+		var dc := Color(MINT if i < stg else (GOLD if i == stg else Color("3b4d70")))
+		draw_circle(Vector2(s_dots_x+i*8.5,s_dots_y),2.7 if i == stg else 2.2,dc,true,-1,true)
+	var sep_x := strip_rect.position.x+stage_w+4.0
+	draw_line(Vector2(sep_x,strip_rect.position.y+6.0),Vector2(sep_x,strip_rect.end.y-6.0),Color(1,1,1,.16),1.0,true)
+	var icons_cx := sep_x+(strip_rect.end.x-sep_x)*0.5-1.0
+	draw_rank_strip(icons_cx,s_dots_y,rank,strip_r,pop_slot,pop_u)
+	if cmb >= 2:
+		var c_str := "x%d" % cmb
+		var cw := maxf(54.0,ThemeDB.fallback_font.get_string_size(c_str,HORIZONTAL_ALIGNMENT_LEFT,-1,13).x+22.0)
+		var cr := Rect2(minf(sr.end.x-cw-14.0,strip_rect.end.x+8.0),strip_y,cw,strip_h)
+		if cr.position.x >= strip_rect.end.x+4.0:
+			var hot := cmb >= 25
+			pill(cr,Color(INK,.80),int(strip_h*0.5),Color(GOLD if hot else MINT,.38),1)
+			text_in(c_str,cr,cr.position.y+strip_h*0.5+4.5,13,GOLD if hot else MINT)
+	if acc >= 0.0:
+		var a_str := format_acc(acc)
+		var aw := maxf(52.0,ThemeDB.fallback_font.get_string_size(a_str,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x+18.0)
+		var ar := Rect2(maxf(sr.position.x+14.0,strip_rect.position.x-aw-8.0),strip_y,aw,strip_h)
+		if ar.end.x <= strip_rect.position.x-4.0:
+			pill(ar,Color(INK,.80),int(strip_h*0.5),Color(SKY,.22),1)
+			text_in(a_str,ar,ar.position.y+strip_h*0.5+4.2,12,SKY)
+	if rt > 0.0 and rank > 0:
+		var u := pop_u
+		var fade := clampf(minf(u/0.14,(1.0-u)/0.34),0.0,1.0)
+		var bounce := 1.0+0.42*sin(clampf(u/0.28,0.0,1.0)*PI)
+		var span := clampf(minf(sr.size.x,sr.size.y)*0.26,78.0,136.0)
+		var origin_y := minf(strip_rect.end.y+span*0.62,size.y*0.36)
+		if is_short_layout():
+			origin_y = strip_rect.end.y+minf(span*0.54,64.0)
+		var origin := Vector2(sr.get_center().x,origin_y-u*12.0)
+		draw_reward_particles(origin,u,is_crown,span)
+		var emb_r := clampf(span*0.24,18.0,30.0)*bounce
+		draw_circle(origin,emb_r*1.55,Color(INK,0.52*fade),true,-1,true)
+		draw_circle(origin,emb_r*1.18,Color(GOLD if not is_crown else MINT,0.22*fade),true,-1,true)
+		if is_crown:
+			draw_crown_shape(origin,emb_r*0.92,Color(GOLD,fade),fade > 0.25)
+		else:
+			draw_star_shape(origin,emb_r,Color(GOLD,fade),u*0.24*(1.0-u))
+		var lbl := ("CROWN %d!" % (rank-3)) if is_crown else ("STAR %d!" % rank)
+		if rank == 6:
+			lbl = "ALL CROWNS!"
+		var lw := maxf(108.0,ThemeDB.fallback_font.get_string_size(lbl,HORIZONTAL_ALIGNMENT_LEFT,-1,13).x+28.0)
+		var lr := Rect2(origin.x-lw*0.5,origin.y+emb_r+10.0,lw,26.0)
+		pill(lr,Color(INK,0.82*fade),13,Color(GOLD if not is_crown else MINT,0.48*fade),1)
+		text_in(lbl,lr,lr.position.y+17.5,13,Color(GOLD if is_crown else Color.WHITE,fade))
+
+func draw_stat_pills(cx:float,y:float,max_w:float,include_best:bool,is_new_best:bool):
+	var items := []
+	if include_best:
+		items.append([("New best " if is_new_best else "Best ")+str(best(selected)),GOLD if is_new_best else SKY,Color(GOLD,.42) if is_new_best else Color(1,1,1,.10)])
+	var mc := max_combo
+	if mc <= 0:
+		mc = combo
+	if mc > 0:
+		items.append(["Combo %d"%mc,MINT,Color(MINT,.28)])
+	var acc := accuracy()
+	if acc >= 0.0:
+		items.append(["Acc "+format_acc(acc),SKY,Color(SKY,.24)])
+	if items.is_empty():
+		return
+	var gap := 8.0
+	var fs := 12 if max_w < 320.0 else 13
+	var ph := 28.0 if fs == 12 else 30.0
+	var widths := []
+	var total_w := 0.0
+	for it in items:
+		var w := ThemeDB.fallback_font.get_string_size(it[0],HORIZONTAL_ALIGNMENT_LEFT,-1,fs).x+24.0
+		widths.append(w)
+		total_w += w
+	total_w += gap*(items.size()-1)
+	if total_w > max_w and items.size() > 1:
+		var scale := (max_w-gap*(items.size()-1))/maxf(1.0,total_w-gap*(items.size()-1))
+		total_w = max_w
+		for k in widths.size():
+			widths[k] = maxf(54.0,widths[k]*scale)
+	var x := cx-total_w*0.5
+	for k in items.size():
+		var it = items[k]
+		var r := Rect2(x,y,widths[k],ph)
+		pill(r,Color("1a2947"),int(ph*0.5),it[2],1)
+		text_in(it[0],r,r.position.y+ph*0.5+fs*0.35,fs,it[1])
+		x += widths[k]+gap
+
+func draw_crown_trio(cx:float,y:float,rank:int,base_r:float,glow:bool=true):
+	var t := Time.get_ticks_msec()/1000.0
+	var offsets:Array[Vector2] = [Vector2(-base_r*2.45,base_r*0.34),Vector2(0.0,-base_r*0.26),Vector2(base_r*2.45,base_r*0.34)]
+	var scales:Array[float] = [0.84,1.16,0.84]
+	for i in 3:
+		var lit := rank >= (4+i)
+		var pos_c:Vector2 = Vector2(cx,y)+offsets[i]
+		var cr:float = base_r*scales[i]
+		if lit and glow:
+			var pulse := 1.0+0.07*sin(t*3.2+float(i)*1.3)
+			draw_circle(pos_c,cr*1.55*pulse,Color(GOLD,0.16),true,-1,true)
+			draw_circle(pos_c,cr*1.12*pulse,Color(GOLD,0.12),true,-1,true)
+		draw_crown_shape(pos_c,cr,GOLD if lit else Color("2b3959"),lit)
+
+func draw_ambient_sparkles(cx:float,cy:float,spread_x:float,spread_y:float,count:int,col_a:Color,col_b:Color):
+	var t := Time.get_ticks_msec()/1000.0
+	for i in count:
+		var fi := float(i)
+		var angle := fi*2.39996+0.35
+		var ring := 0.62+0.38*fmod(fi*0.37,1.0)
+		var px := cx + cos(angle)*spread_x*ring
+		var py := cy + sin(angle)*spread_y*ring + sin(t*1.6+fi)*3.5
+		var tw := 0.42+0.58*pow(0.5+0.5*sin(t*2.4+fi*1.7),2.0)
+		var sz := 2.2+fmod(fi*1.1,3.0)
+		var col := Color(col_a if i%2==0 else col_b,0.62*tw)
+		if i%3 == 0:
+			draw_sparkle(Vector2(px,py),sz*1.85,col,fi+t*0.25)
+		else:
+			draw_circle(Vector2(px,py),sz,col,true,-1,true)
+
+func draw_countdown_ring(center:Vector2,radius:float,left:float,total:float,pair):
+	var frac := clampf(left/maxf(0.01,total),0.0,1.0)
+	var arc_col := MINT.lerp(GOLD,1.0-frac)
+	for g in 4:
+		draw_circle(center,radius*(1.08+g*0.14),Color(pair[0],0.045-g*0.009),true,-1,true)
+	draw_circle(center,radius*0.92,Color("131f37"),true,-1,true)
+	draw_arc(center,radius,0,TAU,72,Color("26385a"),7.0,true)
+	var start_a := -PI*0.5
+	var end_a := start_a+TAU*frac
+	if frac > 0.01:
+		draw_arc(center,radius,start_a,end_a,72,Color(arc_col,.24),13.0,true)
+		draw_arc(center,radius,start_a,end_a,72,arc_col,6.5,true)
+		var knob := center+Vector2(cos(end_a),sin(end_a))*radius
+		draw_circle(knob,6.0,Color.WHITE,true,-1,true)
+	var disp := str(int(ceil(clampf(left,0.0,total)))) if left > 0.05 else "GO"
+	var fs := int(clampf(radius*0.92,32.0,62.0))
+	draw_string(ThemeDB.fallback_font,Vector2(center.x-radius,center.y+fs*0.35),disp,HORIZONTAL_ALIGNMENT_CENTER,radius*2.0,fs,Color.WHITE)
+
 func draw_menu():
 	var sr := safe_rect()
 	draw_rect(Rect2(Vector2.ZERO,size),INK)
-	if screen=="menu":
+	if screen == "menu":
+		if confirm_remove >= 0 and (Time.get_ticks_msec() >= confirm_remove_at or confirm_remove >= tracks.size()):
+			confirm_remove = -1
+		var visible := visible_track_indices()
+		var max_s := max_scroll()
+		if scroll > max_s:
+			scroll = max_s
 		var cr := menu_content_rect()
 		var header_b := menu_header_bottom()
 		var cols := menu_columns()
 		var step := menu_row_step()
-		var first_row := maxi(0,int((scroll-16.0)/step))
-		var last_row := int(ceil((scroll+sr.size.y)/step))+1
-		var first_i := first_row*cols
-		var last_i := mini(tracks.size(),(last_row+1)*cols)
-		for i in range(first_i,last_i):
-			var card := track_card_rect(i)
-			if card.end.y < header_b or card.position.y > size.y: continue
-			var is_sel:bool = i == selected
-			var pair = tracks[i].colors
-			pill(card,Color("192744") if is_sel else Color("142038"),18,Color(pair[0],.38) if is_sel else Color(1,1,1,.07),1)
-			var cov_d := card.size.y-(22.0 if is_short_layout() else 28.0)
-			var cov_pos := card.position+Vector2(13.0,(card.size.y-cov_d)*0.5)
-			cover(i,cov_pos,cov_d)
-			var pb := play_btn_rect(card)
-			var tx := cov_pos.x+cov_d+13.0
-			var tw := maxf(40.0,pb.position.x-tx-10.0)
-			var b := best(i)
-			if is_short_layout():
-				put(tracks[i].name,tx,card.position.y+27,16,Color.WHITE,tw)
-				put(tracks[i].level+"  /  Best "+str(b),tx,card.position.y+47,12,SKY,tw)
-				stars_left(tx,card.position.y+67,b,6.5)
-			else:
-				put(tracks[i].name,tx,card.position.y+31,17,Color.WHITE,tw)
-				put(tracks[i].level+"  /  Best "+str(b),tx,card.position.y+53,12,SKY,tw)
-				stars_left(tx,card.position.y+78,b,7.5)
-			pill(pb,MINT,int(pb.size.y*0.5))
-			text_in("Play",pb,pb.position.y+pb.size.y*0.5+5,14 if pb.size.x < 70 else 15,INK)
-		# Sticky header backdrop + subtle bottom separator
+		if visible.is_empty():
+			var box_w := minf(380.0,cr.size.x)
+			var box := Rect2(cr.get_center().x-box_w*0.5,header_b+26.0,box_w,136.0)
+			pill(box,CARD_BG,20,Color(1,1,1,.08),1)
+			text_in("No matching tracks",box,box.position.y+46,18,Color.WHITE)
+			text_in("Try another title, artist, or level.",box,box.position.y+70,12,SKY)
+			var clr := empty_clear_rect()
+			pill(clr,BTN_SEC,int(clr.size.y*0.45),Color(MINT,.32),1)
+			text_in("Clear search",clr,clr.position.y+clr.size.y*0.5+5,14,MINT)
+		else:
+			var first_row := maxi(0,int((scroll-16.0)/step))
+			var last_row := int(ceil((scroll+sr.size.y)/step))+1
+			var first_slot := first_row*cols
+			var last_slot := mini(visible.size(),(last_row+1)*cols)
+			for slot in range(first_slot,last_slot):
+				var orig := visible[slot]
+				var card := track_card_rect(slot)
+				if card.end.y < header_b or card.position.y > size.y: continue
+				var is_sel:bool = orig == selected
+				var prog := progress(orig)
+				var is_mastered := prog == 6
+				var pair = tracks[orig].colors
+				var border_col := Color(GOLD,.48) if is_mastered else (Color(pair[0],.42) if is_sel else Color(1,1,1,.08))
+				pill(card,CARD_SEL if is_sel else CARD_BG,18,border_col,1)
+				var cov_d := card.size.y-(20.0 if is_short_layout() else 26.0)
+				var cov_pos := card.position+Vector2(12.0,(card.size.y-cov_d)*0.5)
+				cover(orig,cov_pos,cov_d)
+				if prog >= 4:
+					var badge_c := Vector2(cov_pos.x+cov_d-4.0,cov_pos.y+4.0)
+					draw_circle(badge_c,10.5,INK,true,-1,true)
+					draw_circle(badge_c,9.0,Color(GOLD,.22),true,-1,true)
+					draw_crown_shape(badge_c,5.2,GOLD,true)
+				var pb := play_btn_rect(card)
+				var has_remove := orig >= 3
+				var rem_r := track_remove_rect(card,orig)
+				var right_edge := rem_r.position.x if has_remove else pb.position.x
+				var tx := cov_pos.x+cov_d+12.0
+				var tw := maxf(40.0,right_edge-tx-8.0)
+				var b := best(orig)
+				var artist := track_artist(tracks[orig])
+				var dur := format_duration(track_duration(tracks[orig]))
+				var parts := []
+				if artist != "":
+					parts.append(artist)
+				parts.append(str(tracks[orig].get("level","Local")))
+				if dur != "":
+					parts.append(dur)
+				var sub := " · ".join(parts)
+				if is_short_layout():
+					put(str(tracks[orig].name),tx,card.position.y+26,15,Color.WHITE,tw)
+					put(sub,tx,card.position.y+45,11,SKY,tw)
+					draw_card_rank_badges(tx,card.position.y+66,prog,5.8,b,tw)
+				else:
+					put(str(tracks[orig].name),tx,card.position.y+30,17,Color.WHITE,tw)
+					put(sub,tx,card.position.y+52,12,SKY,tw)
+					draw_card_rank_badges(tx,card.position.y+77,prog,6.6,b,tw)
+				if has_remove:
+					var armed := confirm_remove == orig and Time.get_ticks_msec() < confirm_remove_at
+					if armed:
+						pill(rem_r,Color(CORAL,.22),int(rem_r.size.y*0.5),Color(CORAL,.72),1)
+						text_in("Remove",rem_r,rem_r.position.y+rem_r.size.y*0.5+4,11,CORAL)
+					else:
+						pill(rem_r,Color(1,1,1,.05),int(rem_r.size.y*0.5),Color(1,1,1,.10),1)
+						draw_close_icon(rem_r.get_center(),4.6,Color("9aa9c9"),1.6)
+				pill(pb,MINT,int(pb.size.y*0.5))
+				text_in("Play",pb,pb.position.y+pb.size.y*0.5+5,14 if pb.size.x < 70 else 15,INK)
+		# Sticky header backdrop + separator
 		draw_rect(Rect2(0,0,size.x,header_b),INK)
 		draw_line(Vector2(cr.position.x,header_b-0.5),Vector2(cr.end.x,header_b-0.5),Color(1,1,1,.08),1)
-		var sb := settings_btn_rect()
-		var fb := folder_btn_rect()
 		var top := chrome_top()
+		var sb := settings_btn_rect()
+		var sgb := song_btn_rect()
+		var fb := folder_btn_rect()
+		var rb := rescan_btn_rect()
+		var is_scan := scanning or busy
+		var is_proc := (busy or scanning)
+		var q_active := search_query.strip_edges() != ""
+		var count_str := ("%d/%d" % [visible.size(),tracks.size()]) if q_active else ("%d tracks" % tracks.size())
 		if is_short_layout():
-			put("IVORY RUSH  /  STUDIO",cr.position.x,top+16,12,MINT)
-			put("Your music   ·   v1.4.0",cr.position.x,top+41,22,Color.WHITE,fb.position.x-cr.position.x-12)
-			pill(fb,Color("1c3354"),int(fb.size.y*0.42),Color(MINT,.28),1)
-			text_in("+  Open MP3 folder",fb,fb.position.y+fb.size.y*0.5+5,14,MINT)
+			put("IVORY RUSH  ·  "+STUDIO_VERSION,cr.position.x,top+14,10,MINT)
+			put("Your music",cr.position.x,top+34,20,Color.WHITE,sgb.position.x-cr.position.x-12)
 		else:
-			put("IVORY RUSH  /  STUDIO",cr.position.x,top+18,12,MINT)
-			put("v1.4.0",cr.position.x,top+38,12,SKY)
-			put("Your music",cr.position.x,top+96,34,Color.WHITE,cr.size.x-96)
-			var count_str := "%d tracks"%tracks.size()
+			put("IVORY RUSH  /  STUDIO",cr.position.x,top+17,12,MINT)
+			put(STUDIO_VERSION,cr.position.x,top+36,11,SKY)
+			put("Your music",cr.position.x,top+82,32,Color.WHITE,cr.size.x-98)
 			var count_w := ThemeDB.fallback_font.get_string_size(count_str,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x
-			put(count_str,cr.end.x-count_w,top+92,12,SKY)
-			pill(fb,Color("1c3354"),16,Color(MINT,.28),1)
-			text_in("+   Open MP3 folder",fb,fb.position.y+fb.size.y*0.5+5.5,15,MINT)
-			if message!="":
-				put(message,cr.position.x+2,fb.end.y+19,12,SKY,cr.size.x-4)
-		pill(sb,Color("1d2c48"),int(sb.size.y*0.42),Color(1,1,1,.12),1)
-		text_in("Settings",sb,sb.position.y+sb.size.y*0.5+5,14 if is_short_layout() else 15,Color.WHITE)
-		# Subtle bottom fade over scrolling list behind bottom safe area
+			put(count_str,cr.end.x-count_w,top+78,12,SKY)
+		# Import toolbar
+		var btn_rad := int(minf(15.0,fb.size.y*0.40))
+		var dim := 0.52 if busy else 1.0
+		pill(sgb,Color("162642"),btn_rad,Color(SKY,.24*dim),1)
+		text_in("+ Import Song",sgb,sgb.get_center().y+4.5,10 if is_short_layout() else 12,Color(Color.WHITE,dim))
+		pill(fb,Color("1c3354"),btn_rad,Color(MINT,.32*dim),1)
+		text_in("+ Import Folder",fb,fb.get_center().y+4.5,10 if is_short_layout() else 12,Color(MINT,dim))
+		if is_scan:
+			pill(rb,Color(CORAL,.18),btn_rad,Color(CORAL,.64),1)
+			text_in("Cancel",rb,rb.get_center().y+4.5,12 if is_short_layout() else 13,CORAL)
+		else:
+			pill(rb,BTN_SEC,btn_rad,Color(1,1,1,.12),1)
+			var spin_a := Time.get_ticks_msec()/240.0 if busy else 0.0
+			draw_refresh_icon(Vector2(rb.position.x+(13.0 if is_short_layout() else 16.0),rb.get_center().y),5.6,Color(SKY,dim),spin_a)
+			text_in("Rescan",Rect2(rb.position.x+18.0,rb.position.y,rb.size.x-22.0,rb.size.y),rb.get_center().y+4.5,11 if is_short_layout() else 12,Color(Color.WHITE,dim))
+		pill(sb,BTN_SEC,int(sb.size.y*0.42),Color(1,1,1,.12),1)
+		text_in("Settings",sb,sb.get_center().y+4.5,13 if is_short_layout() else 14,Color.WHITE)
+		# Search bar & sort pill
+		var bar := search_bar_rect()
+		var sort_r := sort_btn_rect()
+		var bar_rad := int(bar.size.y*0.45)
+		pill(bar,Color("101a30"),bar_rad,Color(MINT,.58) if search_focused else Color(1,1,1,.10),1)
+		draw_search_icon(Vector2(bar.position.x+16.0,bar.get_center().y),5.4,MINT if search_focused else Color("7b8eb3"))
+		var text_x := bar.position.x+30.0
+		var clr_r := search_clear_rect()
+		var text_w := maxf(40.0,(clr_r.position.x if search_query != "" else bar.end.x-10.0)-text_x)
+		var q_fs := 12 if is_short_layout() else 13
+		if search_query == "":
+			put("Search songs or artist...",text_x,bar.get_center().y+4.2,q_fs,Color("6f82a8"),text_w)
+			if search_focused and (Time.get_ticks_msec()/500)%2 == 0:
+				draw_line(Vector2(text_x,bar.get_center().y-7.0),Vector2(text_x,bar.get_center().y+7.0),MINT,1.6,true)
+		else:
+			put(search_query,text_x,bar.get_center().y+4.2,q_fs,Color.WHITE,text_w)
+			if search_focused and (Time.get_ticks_msec()/500)%2 == 0:
+				var qw := minf(text_w,ThemeDB.fallback_font.get_string_size(search_query,HORIZONTAL_ALIGNMENT_LEFT,-1,q_fs).x)
+				draw_line(Vector2(text_x+qw+2.0,bar.get_center().y-7.0),Vector2(text_x+qw+2.0,bar.get_center().y+7.0),MINT,1.6,true)
+			draw_close_icon(clr_r.get_center(),4.2,Color("9aa9c9"),1.6)
+		pill(sort_r,Color("18253f"),bar_rad,Color(SKY,.28) if sort_mode > 0 else Color(1,1,1,.10),1)
+		draw_sort_icon(Vector2(sort_r.position.x+16.0,sort_r.get_center().y),5.0,MINT if sort_mode > 0 else SKY)
+		text_in(SORT_LABELS[sort_mode],Rect2(sort_r.position.x+22.0,sort_r.position.y,sort_r.size.x-26.0,sort_r.size.y),sort_r.get_center().y+4.2,11 if is_short_layout() else 12,MINT if sort_mode > 0 else Color.WHITE)
+		# Processing / status feedback strip
+		if message != "" or is_proc:
+			var st := status_strip_rect()
+			if st.size.x > 16.0:
+				var status_msg := message if message != "" else ("Scanning MP3 files..." if is_scan else "Processing audio...")
+				var msg_col := GOLD if is_proc else SKY
+				put(status_msg,st.position.x+2.0,st.position.y+(13.0 if not is_short_layout() else 14.0),11 if is_short_layout() else 12,msg_col,st.size.x-4.0)
+				if is_proc:
+					var bar_y := st.end.y-3.5 if not is_short_layout() else st.end.y-4.0
+					draw_spinner_bar(Rect2(st.position.x,bar_y,st.size.x,3.5),MINT if is_scan else GOLD,Color(1,1,1,.09))
 		var bi := bottom_inset()
 		if bi > 0:
 			draw_rect(Rect2(0,size.y-bi,size.x,bi),Color(INK,.92))
@@ -954,10 +1635,10 @@ func draw_menu():
 	var back_r := back_btn_rect()
 	pill(back_r,Color("18253f"),int(back_r.size.y*0.45),Color(1,1,1,.1),1)
 	text_in("<  Back",back_r,back_r.position.y+back_r.size.y*0.5+5,15,MINT)
-	if screen=="settings":
+	if screen == "settings":
 		var cr := settings_content_rect()
-		var ver_w := ThemeDB.fallback_font.get_string_size("v1.4.0",HORIZONTAL_ALIGNMENT_LEFT,-1,12).x
-		put("v1.4.0",cr.end.x-ver_w,back_r.position.y+back_r.size.y*0.5+4,12,SKY)
+		var ver_w := ThemeDB.fallback_font.get_string_size(STUDIO_VERSION,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x
+		put(STUDIO_VERSION,cr.end.x-ver_w,back_r.position.y+back_r.size.y*0.5+4,12,SKY)
 		if is_short_layout():
 			put("Settings",back_r.end.x+16,back_r.position.y+back_r.size.y*0.5+9,24,Color.WHITE)
 		else:
@@ -975,7 +1656,7 @@ func draw_menu():
 			var card := slider_card_rect(i)
 			var track := slider_track_rect(i)
 			var active := slider == i
-			pill(card,Color("162440") if active else Color("142038"),18,Color(MINT,.42) if active else Color(1,1,1,.08),1)
+			pill(card,Color("162440") if active else CARD_BG,18,Color(MINT,.42) if active else Color(1,1,1,.08),1)
 			var val_str:String = ("%d ms"%int(round(settings[i]))) if i==2 else ("%.1f"%settings[i])+str([" rows/s"," / 100"][i])
 			var val_fs := 14 if card.size.x < 280 else 15
 			var val_w := ThemeDB.fallback_font.get_string_size(val_str,HORIZONTAL_ALIGNMENT_LEFT,-1,val_fs).x
@@ -1000,19 +1681,132 @@ func draw_menu():
 				put(rl1,track.end.x-rl1_w,card.end.y-8,10,Color("7b8eb3"))
 		action(action_btn_rect(0,1),"Done")
 		return
+	var pair = tracks[selected].colors
+	var rank := rank_now
+	var stg := stage_index
+	var artist_sel := track_artist(tracks[selected])
+	if screen == "break":
+		var b_left := break_left
+		var stage_tag := "STAGE %d / 3" % (stg+1)
+		var tag_w := 98.0
+		var tag_cr := content_rect(680.0 if is_short_layout() else 560.0)
+		var tag_r := Rect2(tag_cr.end.x-tag_w,back_r.position.y+6.0,tag_w,30.0)
+		pill(tag_r,Color("162642"),15,Color(MINT,.38),1)
+		text_in(stage_tag,tag_r,tag_r.get_center().y+4.2,11,MINT)
+		if is_short_layout():
+			var rc := content_rect(680.0)
+			var left_w := rc.size.x*0.42
+			var panel := Rect2(rc.position.x,back_r.end.y+12,left_w,chrome_bottom()-back_r.end.y-12)
+			pill(panel,CARD_BG,22,Color(MINT,.28),1)
+			var ring_r := clampf(minf(panel.size.x,panel.size.y)*0.29,44.0,70.0)
+			var ring_c := Vector2(panel.get_center().x,panel.get_center().y-10.0)
+			draw_ambient_sparkles(ring_c.x,ring_c.y,panel.size.x*0.38,panel.size.y*0.36,10,MINT,GOLD)
+			draw_countdown_ring(ring_c,ring_r,b_left,5.0,pair)
+			text_in(str(tracks[selected].name),Rect2(panel.position.x+12,0,panel.size.x-24,0),panel.end.y-18.0,13,SKY)
+			var right_x := rc.position.x+left_w+18.0
+			var right_w := rc.end.x-right_x
+			var right_rect := Rect2(right_x,0,right_w,0)
+			var btn_top := action_btn_rect(0,2).position.y
+			var center_y := (back_r.end.y+btn_top)*0.5
+			text_in("Final challenge" if stg==1 else "Crown round",right_rect,center_y-66,26,MINT)
+			text_in("Next stage starting soon",right_rect,center_y-40,12,SKY)
+			text_in(str(score),right_rect,center_y+6,48,Color.WHITE)
+			draw_rank_strip(right_rect.get_center().x,center_y+32,rank,10.5)
+			draw_stat_pills(right_rect.get_center().x,center_y+56,right_w,false,false)
+			action(action_btn_rect(0,2),"Pause")
+			action(action_btn_rect(1,2),"Song list",false)
+			return
+		var btn_top := action_btn_rect(0,2).position.y
+		var area_top := back_r.end.y+12.0
+		var area_h := maxf(260.0,btn_top-area_top-16.0)
+		var center_x := sr.get_center().x
+		var ring_r := clampf(minf(sr.size.x*0.21,area_h*0.18),56.0,84.0)
+		var stack_h := ring_r*2.0+204.0
+		var y0 := area_top+maxf(8.0,(area_h-stack_h)*0.42)
+		var ring_c := Vector2(center_x,y0+ring_r)
+		draw_ambient_sparkles(center_x,ring_c.y,minf(170.0,sr.size.x*0.38),ring_r*1.45,14,MINT,GOLD)
+		draw_countdown_ring(ring_c,ring_r,b_left,5.0,pair)
+		var name_rect := content_rect(420.0)
+		text_in("Final challenge" if stg==1 else "Crown round",name_rect,ring_c.y+ring_r+42,30,MINT)
+		text_in("Take a breath · Next stage in %ds" % maxi(0,int(ceil(b_left))),name_rect,ring_c.y+ring_r+68,14,SKY)
+		text_in(str(tracks[selected].name),name_rect,ring_c.y+ring_r+94,16,Color.WHITE)
+		var sc_y := ring_c.y+ring_r+142
+		text_in(str(score),name_rect,sc_y,48,Color.WHITE)
+		draw_rank_strip(center_x,sc_y+30,rank,12.5)
+		draw_stat_pills(center_x,sc_y+58,name_rect.size.x,false,false)
+		action(action_btn_rect(0,2),"Pause")
+		action(action_btn_rect(1,2),"Song list",false)
+		return
+	if screen == "victory":
+		var is_new_best_v:bool = score > 0 and score > previous_best
+		var badge_cr := content_rect(680.0 if is_short_layout() else 560.0)
+		var vbadge := Rect2(badge_cr.end.x-96.0,back_r.position.y+6.0,96.0,30.0)
+		pill(vbadge,Color(GOLD,.16),15,Color(GOLD,.58),1)
+		text_in("VICTORY",vbadge,vbadge.get_center().y+4.2,11,GOLD)
+		if is_short_layout():
+			var rc := content_rect(680.0)
+			var left_w := rc.size.x*0.42
+			var panel := Rect2(rc.position.x,back_r.end.y+12,left_w,chrome_bottom()-back_r.end.y-12)
+			pill(panel,CARD_BG,22,Color(GOLD,.42),1)
+			draw_ambient_sparkles(panel.get_center().x,panel.get_center().y,panel.size.x*0.42,panel.size.y*0.40,12,GOLD,MINT)
+			var cov_d := clampf(minf(panel.size.x-48,panel.size.y-92),68.0,126.0)
+			var cov_at := Vector2(panel.get_center().x-cov_d*0.5,panel.position.y+maxf(38.0,(panel.size.y-cov_d-42)*0.5+14.0))
+			draw_crown_trio(panel.get_center().x,cov_at.y-24.0,maxi(rank,6),11.0)
+			cover(selected,cov_at,cov_d)
+			text_in(str(tracks[selected].name),Rect2(panel.position.x+12,0,panel.size.x-24,0),cov_at.y+cov_d+22,14,SKY)
+			var right_x := rc.position.x+left_w+18.0
+			var right_w := rc.end.x-right_x
+			var right_rect := Rect2(right_x,0,right_w,0)
+			var btn_top := action_btn_rect(0,2).position.y
+			var center_y := (back_r.end.y+btn_top)*0.5
+			text_in("Victory!",right_rect,center_y-66,28,GOLD)
+			text_in(str(score),right_rect,center_y-8,54,MINT)
+			draw_rank_strip(right_rect.get_center().x,center_y+20,maxi(rank,6),11.0)
+			draw_stat_pills(right_rect.get_center().x,center_y+46,right_w,true,is_new_best_v)
+			action(action_btn_rect(0,2),"Play again")
+			action(action_btn_rect(1,2),"Song list",false)
+			return
+		var btn_top := action_btn_rect(0,2).position.y
+		var area_top := back_r.end.y+12.0
+		var area_h := maxf(260.0,btn_top-area_top-16.0)
+		var center_x := sr.get_center().x
+		var cov_d := clampf(minf(sr.size.x*0.34,area_h*0.26),88.0,148.0)
+		var stack_h := cov_d+274.0
+		var y0 := area_top+maxf(38.0,(area_h-stack_h)*0.42+32.0)
+		var halo_c := Vector2(center_x,y0+cov_d*0.5)
+		draw_ambient_sparkles(center_x,y0+cov_d*0.35,minf(180.0,sr.size.x*0.42),cov_d*1.05,20,GOLD,MINT)
+		for g in 6:
+			var gr := cov_d*(0.52+g*0.075)
+			draw_circle(halo_c,gr,Color(GOLD,0.045-g*0.006),true,-1,true)
+		draw_crown_trio(center_x,y0-32.0,maxi(rank,6),clampf(cov_d*0.125,12.5,17.5))
+		cover(selected,Vector2(center_x-cov_d*0.5,y0),cov_d)
+		var name_rect := content_rect(420.0)
+		text_in(str(tracks[selected].name),name_rect,y0+cov_d+32,19,SKY)
+		if artist_sel != "":
+			text_in(artist_sel,name_rect,y0+cov_d+52,13,Color("8ba0c9"))
+		var title_y := y0+cov_d+(96 if artist_sel != "" else 76)
+		text_in("Victory!",name_rect,title_y,36,GOLD)
+		var score_fs := int(clampf(area_h*0.13,48.0,68.0))
+		text_in(str(score),name_rect,title_y+10+score_fs*0.92,score_fs,MINT)
+		var strip_y := title_y+38+score_fs*0.92
+		draw_rank_strip(center_x,strip_y,maxi(rank,6),clampf(area_h*0.025,11.0,15.0))
+		draw_stat_pills(center_x,strip_y+28,name_rect.size.x,true,is_new_best_v)
+		action(action_btn_rect(0,2),"Play again")
+		action(action_btn_rect(1,2),"Song list",false)
+		return
 	# Pause / Game over / Complete screen
 	var status_text := "Paused" if paused else ("Complete" if completed else "Game over")
-	var pair = tracks[selected].colors
-	var is_new_best:bool = (not paused) and score > 0 and score >= best(selected)
+	var is_new_best:bool = (not paused) and score > 0 and score > previous_best
+	var show_rank := rank
 	if is_short_layout():
 		var rc := content_rect(680.0)
 		var left_w := rc.size.x*0.42
 		var panel := Rect2(rc.position.x,back_r.end.y+12,left_w,chrome_bottom()-back_r.end.y-12)
-		pill(panel,Color("142038"),22,Color(pair[0],.26),1)
+		pill(panel,CARD_BG,22,Color(pair[0],.26),1)
 		var cov_d := clampf(minf(panel.size.x-44,panel.size.y-64),76.0,152.0)
 		var cov_at := Vector2(panel.get_center().x-cov_d*0.5,panel.position.y+maxf(14.0,(panel.size.y-cov_d-34)*0.5))
 		cover(selected,cov_at,cov_d)
-		text_in(tracks[selected].name,Rect2(panel.position.x+12,0,panel.size.x-24,0),cov_at.y+cov_d+24,15,SKY)
+		text_in(str(tracks[selected].name),Rect2(panel.position.x+12,0,panel.size.x-24,0),cov_at.y+cov_d+24,15,SKY)
 		var right_x := rc.position.x+left_w+18.0
 		var right_w := rc.end.x-right_x
 		var right_rect := Rect2(right_x,0,right_w,0)
@@ -1020,9 +1814,8 @@ func draw_menu():
 		var center_y := (back_r.end.y+btn_top)*0.5
 		text_in(status_text,right_rect,center_y-68,28,MINT if completed else Color.WHITE)
 		text_in(str(score),right_rect,center_y-10,54,MINT)
-		stars(right_rect.get_center().x,center_y+18,score,14)
-		var best_str := ("New best  " if is_new_best else "Best  ")+str(best(selected))
-		text_in(best_str,right_rect,center_y+48,14,Color("ffda80") if is_new_best else SKY)
+		draw_rank_strip(right_rect.get_center().x,center_y+18,show_rank,10.5)
+		draw_stat_pills(right_rect.get_center().x,center_y+40,right_w,true,is_new_best)
 		action(action_btn_rect(0,2),"Resume" if paused else "Play again")
 		action(action_btn_rect(1,2),"Song list",false)
 		return
@@ -1031,7 +1824,7 @@ func draw_menu():
 	var area_h := maxf(260.0,btn_top-area_top-16.0)
 	var center_x := sr.get_center().x
 	var cov_d := clampf(minf(sr.size.x*0.36,area_h*0.30),92.0,156.0)
-	var stack_h := cov_d+224.0
+	var stack_h := cov_d+232.0
 	var y0 := area_top+maxf(8.0,(area_h-stack_h)*0.45)
 	var halo_c := Vector2(center_x,y0+cov_d*0.5)
 	for g in 6:
@@ -1039,22 +1832,36 @@ func draw_menu():
 		draw_circle(halo_c,gr,Color(pair[0],0.038-g*0.0055),true,-1,true)
 	cover(selected,Vector2(center_x-cov_d*0.5,y0),cov_d)
 	var name_rect := content_rect(420.0)
-	text_in(tracks[selected].name,name_rect,y0+cov_d+36,19,SKY)
+	text_in(str(tracks[selected].name),name_rect,y0+cov_d+36,19,SKY)
 	text_in(status_text,name_rect,y0+cov_d+78,34,MINT if completed else Color.WHITE)
 	var score_fs := int(clampf(area_h*0.13,48.0,68.0))
 	text_in(str(score),name_rect,y0+cov_d+88+score_fs*0.92,score_fs,MINT)
 	var stars_y := y0+cov_d+116+score_fs*0.92
-	stars(center_x,stars_y,score,clampf(area_h*0.032,13.0,18.0))
-	var best_str := ("New best  " if is_new_best else "Best  ")+str(best(selected))
-	var best_w := ThemeDB.fallback_font.get_string_size(best_str,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x+30.0
-	var best_r := Rect2(center_x-best_w*0.5,stars_y+26,best_w,32)
-	pill(best_r,Color("1a2947"),16,Color("ffda80",.38) if is_new_best else Color(1,1,1,.08),1)
-	text_in(best_str,best_r,best_r.position.y+21,15,Color("ffda80") if is_new_best else SKY)
+	draw_rank_strip(center_x,stars_y,show_rank,clampf(area_h*0.025,11.0,14.5))
+	draw_stat_pills(center_x,stars_y+26,name_rect.size.x,true,is_new_best)
 	action(action_btn_rect(0,2),"Resume" if paused else "Play again")
 	action(action_btn_rect(1,2),"Song list",false)
 
 func menu_input(e):
+	if e is InputEventKey and e.pressed and screen == "menu" and search_focused:
+		if e.keycode == KEY_BACKSPACE:
+			if search_query.length() > 0:
+				search_query = search_query.left(search_query.length()-1)
+				scroll = 0.0
+				queue_redraw()
+		elif e.keycode == KEY_ENTER or e.keycode == KEY_KP_ENTER:
+			search_focused = false
+			hide_kbd()
+			queue_redraw()
+		elif e.unicode >= 32 and search_query.length() < 48:
+			search_query += String.chr(e.unicode)
+			scroll = 0.0
+			queue_redraw()
+		return
 	if e is InputEventScreenTouch:
+		if e.canceled:
+			pointer=-1
+			return
 		if e.pressed:
 			pointer=e.index
 			anchor=e.position
@@ -1078,6 +1885,9 @@ func menu_input(e):
 				activate(e.position)
 	elif e is InputEventScreenDrag and pointer==e.index:
 		if screen=="menu":
+			if anchor.distance_to(e.position)>15 and search_focused:
+				search_focused=false
+				hide_kbd()
 			scroll=clampf(origin+anchor.y-e.position.y,0,max_scroll())
 		adjust(e.position.x)
 		queue_redraw()
@@ -1090,35 +1900,85 @@ func adjust(x:float):
 	queue_redraw()
 
 func activate(p:Vector2):
-	if busy:return
-	if screen=="menu":
-		if settings_btn_rect().has_point(p): change("settings")
-		elif folder_btn_rect().has_point(p): choose_folder()
-		elif p.y>=menu_header_bottom() and p.y<=chrome_bottom():
+	if screen == "menu":
+		if (scanning or busy) and cancel_btn_rect().has_point(p):
+			ui_import("cancel")
+			return
+		if search_query != "" and search_clear_rect().has_point(p):
+			search_query = ""
+			scroll = 0.0
+			search_focused = true
+			show_kbd()
+			queue_redraw()
+			return
+		if search_bar_rect().has_point(p):
+			search_focused = true
+			show_kbd()
+			queue_redraw()
+			return
+		if search_focused:
+			search_focused = false
+			hide_kbd()
+			queue_redraw()
+		if sort_btn_rect().has_point(p):
+			sort_mode = (sort_mode + 1) % SORT_LABELS.size()
+			scroll = 0.0
+			queue_redraw()
+			return
+		var visible := visible_track_indices()
+		if visible.is_empty() and search_query.strip_edges() != "" and empty_clear_rect().has_point(p):
+			search_query = ""
+			scroll = 0.0
+			queue_redraw()
+			return
+		if busy: return
+		if settings_btn_rect().has_point(p):
+			confirm_remove = -1
+			change("settings")
+		elif song_btn_rect().has_point(p):
+			ui_import("song")
+		elif folder_btn_rect().has_point(p):
+			ui_import("folder")
+		elif not scanning and rescan_btn_rect().has_point(p):
+			ui_import("rescan")
+		elif p.y >= menu_header_bottom() and p.y <= chrome_bottom():
 			var cols := menu_columns()
 			var step := menu_row_step()
 			var first_row := maxi(0,int((scroll-16.0)/step))
 			var last_row := int(ceil((scroll+safe_rect().size.y)/step))+1
-			for i in range(first_row*cols,mini(tracks.size(),(last_row+1)*cols)):
-				if track_card_rect(i).has_point(p):
-					start(i)
+			for slot in range(first_row*cols,mini(visible.size(),(last_row+1)*cols)):
+				var orig := visible[slot]
+				var card := track_card_rect(slot)
+				if orig >= 3 and track_remove_rect(card,orig).has_point(p):
+					if confirm_remove == orig and Time.get_ticks_msec() < confirm_remove_at:
+						ui_import("remove",orig)
+					else:
+						confirm_remove = orig
+						confirm_remove_at = Time.get_ticks_msec() + 4000
+						queue_redraw()
 					return
-	elif back_btn_rect().has_point(p): back()
-	elif screen=="settings":
+				if card.has_point(p):
+					confirm_remove = -1
+					start(orig)
+					return
+			if confirm_remove >= 0:
+				confirm_remove = -1
+				queue_redraw()
+		return
+	if busy: return
+	if back_btn_rect().has_point(p): back()
+	elif screen == "settings":
 		if action_btn_rect(0,1).has_point(p): home()
+	elif screen == "break":
+		if action_btn_rect(1,2).has_point(p): home()
+		elif action_btn_rect(0,2).has_point(p): back()
+	elif screen == "victory":
+		if action_btn_rect(1,2).has_point(p): home()
+		elif action_btn_rect(0,2).has_point(p): start(selected)
 	elif action_btn_rect(1,2).has_point(p): home()
 	elif action_btn_rect(0,2).has_point(p):
 		if paused: back()
 		else: start(selected)
-
-func choose_folder():
-	if plugin==null:
-		message="Folder access requires Android."
-	else:
-		busy=true
-		message="Scanning MP3 files..."
-		plugin.choose()
-	queue_redraw()
 
 func set_cover(i:int,data:Dictionary):
 	if data.has("cover"):
@@ -1140,11 +2000,12 @@ func receive(data:Dictionary):
 			set_cover(track_index[data.thumbnail],data)
 			queue_redraw()
 		return
-	busy=false
-	message=""
 	queue_redraw()
 	if data.has("items"):
+		busy=false
 		if data.get("first",true):
+			visible_count=-1
+			confirm_remove=-1
 			tracks.resize(3)
 			track_index.clear()
 			cached_art.clear()
@@ -1152,25 +2013,49 @@ func receive(data:Dictionary):
 		for item in data.items:
 			var filename := str(item.name)
 			if filename.get_basename()=="" or filename.get_extension().to_lower()!="mp3":continue
+			if track_index.has(item.id):continue
 			track_index[item.id]=tracks.size()
 			tracks.append({"name":filename.get_basename(),"id":str(item.id).sha256_text(),"uri":item.id,"level":"Local","colors":PAIRS[filename.hash()%3]})
+			var track:Dictionary=tracks.back()
+			track.artist=item.get("artist","")
+			track.duration=item.get("duration",0)
+			track.modified=item.get("modified",0)
+			if not str(item.get("title","")).strip_edges().is_empty():track.name=item.title
+			var cached=map_index.get_value("maps",track.id,[])
+			if cached.size()==2 and cached[0]==track.modified:track.level=cached[1]
 		var count:=tracks.size()-3
+		scanning=data.get("more",false)
+		if not scanning and count>0 and plugin!=null:
+			warm_cursor=3
+			failed_maps=0
+			scanning=true
 		message=("Scanning: %d MP3 tracks" if data.get("more",false) else "%d MP3 tracks")%count
+		if count==1:message="1 MP3 track"
 		if count==0: message="No MP3 files found. Choose another folder."
 	elif data.has("path") and loading>=3:
+		if discarded:
+			loading=-1
+			return
 		set_cover(loading,data)
 		message="Finding the beat..."
-		busy=analysis.start(analyze_file.bind(data.path,AudioServer.get_mix_rate()),Thread.PRIORITY_LOW)==OK
-		if not busy:
+		if analysis.start(analyze_file.bind(data.path,AudioServer.get_mix_rate()),Thread.PRIORITY_LOW)!=OK:
+			busy=false
+			autoplay=-1
 			loading=-1
 			message="Could not analyze track. Try again."
-	elif data.has("cancelled"):
-		message="Folder not shared. Tap Open to retry."
+	else:
+		scanning=false
+		busy=false
+		if loading==autoplay:autoplay=-1
+		if loading>=3:failed_maps+=1
+		loading=-1
+	if data.has("cancelled"):
+		message="Selection cancelled. Try importing again."
 	elif data.has("oversize"):
 		message="Choose an MP3 under 96 MiB."
 		loading=-1
 	elif data.has("denied"):
-		message="No access. Open folder and allow reading."
+		message="No access. Select files and allow reading."
 		loading=-1
 	elif data.has("error"):
 		message="Cannot read music. Pick a local folder."
@@ -1179,7 +2064,7 @@ func receive(data:Dictionary):
 static func analyze_file(path:String,rate:float)->Dictionary:
 	var stream=AudioStreamMP3.load_from_file(path)
 	if stream==null or stream.get_length()<0.1:return {}
-	var cache:="user://map3-"+FileAccess.get_sha256(path)+".bin"
+	var cache:="user://map4-"+FileAccess.get_sha256(path)+".bin"
 	if FileAccess.file_exists(cache):
 		var file:=FileAccess.open(cache,FileAccess.READ)
 		if file:
@@ -1276,10 +2161,10 @@ static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:flo
 		tick=previous+period
 	if lanes.is_empty():return {}
 	# Very short clips still need three separate targets.
-	if lanes.size()<3 and energy.size()>=39:
+	if lanes.size()<3 and energy.size()>=3:
 		lanes=PackedByteArray([1,3,2])
 		holds=PackedByteArray([0,0,0])
-		period=energy.size()/3
+		period=maxi(13,energy.size()/3)
 		times=PackedFloat64Array([0,period*step,period*2*step])
 		previous=period*2
 		total=3*period*step

@@ -11,7 +11,16 @@ class FakePlugin:
 		return str(replies.pop_front())
 
 	func restore() -> void:
-		pass
+		calls.append(["restore"])
+
+	func pickSongs():
+		calls.append(["songs"])
+
+	func cancelScan():
+		calls.append(["cancel"])
+
+	func removeSong(id):
+		calls.append(["remove",id])
 
 	func refresh() -> void:
 		pass
@@ -25,6 +34,72 @@ class FakePlugin:
 	func thumbnail(uri: String) -> bool:
 		calls.append(["thumbnail", uri])
 		return true
+
+func test_library(g):
+	var cfg=g.config
+	g.config=ConfigFile.new()
+	for i in 3:g.config.set_value("best",g.tracks[i].id,[25,50,100][i])
+	g.migrate_scores()
+	for i in 3:assert(g.progress(i)==i+1)
+	g.config=cfg
+	var fake:=FakePlugin.new()
+	g.plugin=fake
+	g.home()
+	set_viewport(g,400,860)
+	g.scanning=false
+	g.warm_cursor=-1
+	g.busy=false
+	touch_at(g,g.song_btn_rect().get_center())
+	assert(fake.calls.back()==["songs"])
+	g.receive({"denied":true})
+	assert(not g.scanning and not g.busy and "access" in g.message)
+	touch_at(g,g.rescan_btn_rect().get_center())
+	assert(fake.calls.back()==["restore"])
+	touch_at(g,g.cancel_btn_rect().get_center())
+	assert(fake.calls.back()==["cancel"])
+	var page:=[]
+	for n in 5000:
+		page.append({"id":str(n),"name":"Track %d.mp3"%n,"artist":"String quartet" if n==1 else "Test"})
+	g.receive({"items":page})
+	g.receive({"items":[page[0],page[1]],"first":false})
+	assert(g.tracks.size()==5003)
+	g.search_query="quartet"
+	assert(g.visible_track_indices()==[4])
+	touch_at(g,g.sort_btn_rect().get_center())
+	assert(g.sort_mode==1)
+	var remove:Vector2=g.track_remove_rect(g.track_card_rect(0),4).get_center()
+	touch_at(g,remove)
+	touch_at(g,remove)
+	assert(fake.calls.back()==["remove","1"] and g.tracks.size()==5002)
+	assert(g.visible_track_indices().is_empty())
+	g.plugin=null
+	g.search_query=""
+	g.sort_mode=0
+	g.warm_cursor=-1
+	g.receive({"items":[]})
+	return true
+
+func test_mapping(stage):
+	for length in [35,1600,30000]:
+		var energy:=PackedFloat32Array()
+		var flux:=PackedFloat32Array()
+		for i in length:
+			var period:=25 if i<length/2 else 18
+			var accent:bool=i%period==0
+			energy.append(1.0 if accent else .35)
+			flux.append(.65 if accent else 0.0)
+		var mapped=stage.map_beats(energy,flux,1.0,.02)
+		assert(mapped.lanes.size()>=3)
+		assert(mapped.lanes==stage.map_beats(energy,flux,1.0,.02).lanes)
+		assert(mapped.times.size()==1+mapped.lanes.size()+mapped.holds.count(1))
+		for j in range(1,mapped.times.size()):
+			assert(mapped.times[j]-mapped.times[j-1]>.25)
+		for j in range(1,mapped.lanes.size()):
+			assert(mapped.lanes[j]!=mapped.lanes[j-1])
+		if length>1000:
+			assert(mapped.times[10]-mapped.times[9]>.42)
+			assert(mapped.times[-5]-mapped.times[-6]<.42)
+	return true
 
 func _initialize():
 	call_deferred("run_check")
@@ -265,7 +340,7 @@ func test_menus(stage):
 	assert(not stage.busy and stage.scroll == 0 and stage.tracks.size() == 13)
 	stage.message = ""
 	touch_at(stage, folder_button(stage))
-	assert(stage.busy and stage.message == "Scanning MP3 files...")
+	assert(stage.scanning and stage.message == "Scanning MP3 files...")
 	assert(fake.calls.back()[0] == "choose")
 	stage.receive({"items": local_items})
 	assert(not stage.busy and stage.tracks.size() == 13)
@@ -476,6 +551,9 @@ func run_check():
 	root.add_child(stage)
 	stage.set_process(false)
 	stage.settings = [3.0, 1.2, 0.0]
+	if not test_mapping(stage):
+		fail_check("beat mapping")
+		return
 	if not test_import(stage):
 		fail_check("import")
 		return
@@ -487,6 +565,9 @@ func run_check():
 		return
 	if not await test_holds(stage):
 		fail_check("holds")
+		return
+	if not test_library(stage):
+		fail_check("library")
 		return
 	if not test_pacing(stage):
 		fail_check("pacing")

@@ -2017,6 +2017,11 @@ func receive(data:Dictionary):
 			track_index[item.id]=tracks.size()
 			tracks.append({"name":filename.get_basename(),"id":str(item.id).sha256_text(),"uri":item.id,"level":"Local","colors":PAIRS[filename.hash()%3]})
 			var track:Dictionary=tracks.back()
+			var old_id:=str(item.get("source",item.id)).sha256_text()
+			if old_id!=track.id:
+				for section in ["rank","best"]:
+					if config.has_section_key(section,old_id):
+						config.set_value(section,track.id,maxi(config.get_value(section,old_id,0),config.get_value(section,track.id,0)))
 			track.artist=item.get("artist","")
 			track.duration=item.get("duration",0)
 			track.modified=item.get("modified",0)
@@ -2032,6 +2037,8 @@ func receive(data:Dictionary):
 		message=("Scanning: %d MP3 tracks" if data.get("more",false) else "%d MP3 tracks")%count
 		if count==1:message="1 MP3 track"
 		if count==0: message="No MP3 files found. Choose another folder."
+		if data.has("revoked"):message="Access expired. Select your music again."
+		elif data.has("missing"):message="Some files are missing. Rescan your library."
 	elif data.has("path") and loading>=3:
 		if discarded:
 			loading=-1

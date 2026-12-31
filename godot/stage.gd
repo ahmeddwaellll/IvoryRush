@@ -73,7 +73,7 @@ const CARD_BG = Color("142038")
 const CARD_SEL = Color("192744")
 const BTN_SEC = Color("1d2c48")
 const MUTED = Color("334366")
-const STUDIO_VERSION = "v1.4.0"
+const STUDIO_VERSION = "v1.4.1"
 
 const SPEED = [1.0,1.2,1.45]
 var stage_index := 0
@@ -299,7 +299,7 @@ func _ready():
 	if config.load("user://studio.cfg")!=OK and FileAccess.file_exists("user://studio.cfg.tmp"):
 		config.load("user://studio.cfg.tmp")
 	migrate_scores()
-	map_index.load("user://maps.cfg")
+	map_index.load("user://maps5.cfg")
 	settings = config.get_value("play","settings",settings)
 	for i in TITLE.size():
 		tracks.append({"name":TITLE[i],"id":TITLE[i],"level":["Easy","Medium","Hard"][i],"colors":PAIRS[i]})
@@ -341,7 +341,7 @@ func _process(delta):
 				tracks[i].level=bpm
 				map_index.set_value("maps",tracks[i].id,[tracks[i].get("modified",0),bpm])
 				if screen=="menu" and (i%40==0 or i==tracks.size()-1) and not OS.get_cmdline_args().has("--script"):
-					map_index.save("user://maps.cfg")
+					map_index.save("user://maps5.cfg")
 				if i==autoplay and screen=="menu":
 					music.stream=result.stream
 					chart=result
@@ -394,7 +394,7 @@ func _process(delta):
 		update_clock(delta)
 		if not holds.is_empty():
 			for id in holds:
-				if pos>=holds[id].until+0.18:finished_fingers.append(id)
+				if pos>=holds[id].until+(0.0 if selected>=3 else 0.18):finished_fingers.append(id)
 			for id in finished_fingers:lift(id)
 			finished_fingers.clear()
 		check_rank()
@@ -763,7 +763,7 @@ func press(id:int,p:Vector2):
 		else:
 			pending.append({"voice":voice,"at":Time.get_ticks_msec()+settings[2]})
 	if long_key:
-		holds[id] = {"lane":lane,"row":row,"point":p,"until":maxf(pos+0.45,row+1.0)}
+		holds[id] = {"lane":lane,"row":row,"point":p,"until":row+1.0 if selected>=3 else maxf(pos+0.45,row+1.0)}
 	else:
 		hits.append({"lane":lane,"row":row,"point":p,"age":0.0,"duration":0.16,"release":false})
 	row += 2 if long_key else 1
@@ -2071,7 +2071,7 @@ func receive(data:Dictionary):
 static func analyze_file(path:String,rate:float)->Dictionary:
 	var stream=AudioStreamMP3.load_from_file(path)
 	if stream==null or stream.get_length()<0.1:return {}
-	var cache:="user://map4-"+FileAccess.get_sha256(path)+".bin"
+	var cache:="user://map7-"+FileAccess.get_sha256(path)+".bin"
 	if FileAccess.file_exists(cache):
 		var file:=FileAccess.open(cache,FileAccess.READ)
 		if file:
@@ -2084,21 +2084,50 @@ static func analyze_file(path:String,rate:float)->Dictionary:
 	var block:=int(rate/50)
 	var energy:=PackedFloat32Array()
 	var flux:=PackedFloat32Array()
-	var last:=0.0
+	# Twenty millisecond frames, low-pass decimated to 3.2 kHz.
+	var pitch:=PackedInt32Array()
+	var prev:=PackedFloat32Array()
+	var coeff:=PackedFloat32Array()
+	for k in range(2,27):
+		coeff.append(2*cos(TAU*k/64.0))
+		prev.append(0)
+	var samples:=PackedFloat32Array()
+	samples.resize(64)
 	var peak:=0.0
 	for i in int(stream.get_length()*rate/block):
 		var frames:=audio.mix_audio(1.0,block)
+		if frames.size()<block:break
+		for j in 64:
+			var sum:=0.0
+			for r in range(j*block/64,(j+1)*block/64,3):
+				sum+=frames[r].x+frames[r].y
+			samples[j]=sum
 		var power:=0.0
-		for j in range(0,frames.size(),16):
-			power+=frames[j].length_squared()
-		power=sqrt(power)
+		var attack:=0.0
+		var strongest:=0.0
+		var bin:=0
+		for k in coeff.size():
+			var u:=0.0
+			var v:=0.0
+			var c:=coeff[k]
+			for x in samples:
+				var y:float=x+c*u-v
+				v=u
+				u=y
+			var mag:=sqrt(maxf(0,u*u+v*v-c*u*v))
+			power+=mag
+			attack+=maxf(0,mag-prev[k])*(0.45 if k<2 else 1.0)
+			prev[k]=mag
+			if k>=2 and mag>strongest:
+				strongest=mag
+				bin=k+2
+		pitch.append(bin if strongest>power*.155 else 0)
 		peak=maxf(peak,power)
 		energy.append(power)
-		flux.append(maxf(0,power-last))
-		last=power
+		flux.append(attack)
 	audio.stop()
 	if peak<0.001:return {}
-	var result:=map_beats(energy,flux,peak,block/rate)
+	var result:=map_beats(energy,flux,peak,block/rate,pitch)
 	if result.is_empty():return {}
 	var out:=FileAccess.open(cache+".part",FileAccess.WRITE)
 	if out:
@@ -2110,7 +2139,7 @@ static func analyze_file(path:String,rate:float)->Dictionary:
 
 # Track local pulse in eight-second windows. Each row boundary is
 # an absolute source timestamp so tempo changes cannot accumulate drift.
-static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:float,step:float)->Dictionary:
+static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:float,step:float,pitch:=PackedInt32Array())->Dictionary:
 	var times:=PackedFloat64Array()
 	var lanes:=PackedByteArray()
 	var holds:=PackedByteArray()
@@ -2135,21 +2164,44 @@ static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:flo
 		if energy[tick]<peak*0.025:
 			tick+=1
 			continue
-		var center:=tick
+		var center:=-1
 		var strength:=0.0
-		for k in range(maxi(previous+13,tick-5) if previous>=0 else tick,mini(energy.size(),tick+7)):
-			var onset:=flux[k]/(1.0+absf(tick-k)*0.15)
+		var floor_level:=0.0
+		var start:=maxi(0,tick-12)
+		var stop:=mini(energy.size(),tick+13)
+		for k in range(start,stop):floor_level+=flux[k]
+		floor_level/=stop-start
+		for k in range(maxi(previous+13,tick-6) if previous>=0 else tick,mini(energy.size(),tick+8)):
+			if flux[k]<maxf(peak*.012,floor_level*1.20):continue
+			if k>0 and flux[k]<flux[k-1]:continue
+			if k+1<flux.size() and flux[k]<flux[k+1]:continue
+			var onset:=flux[k]/(1.0+absf(tick-k)*0.16)
 			if onset>strength:
 				strength=onset
 				center=k
-		center=maxi(center,previous+13 if previous>=0 else 0)
-		if center>=energy.size():break
-		var sustained:=center+2*period<energy.size() and lanes.size()>0 and holds[-1]==0
-		if sustained:
-			for k in range(center+period/2,center+period+5):
-				if energy[k]<energy[center]*0.42 or flux[k]>peak*.16:
-					sustained=false
-					break
+		if center<0:
+			tick+=6
+			continue
+		var tail:=center
+		var strongest_run:=0
+		for first in range(center,mini(center+6,pitch.size())):
+			var base:=pitch[first]
+			if base==0:continue
+			var misses:=0
+			var stable:=0
+			var end:=first
+			for k in range(first,pitch.size()):
+				if energy[k]<peak*.025:break
+				if abs(pitch[k]-base)<=1:
+					stable+=1
+					misses=0
+					end=k
+				else:misses+=1
+				if misses>=5:break
+			if stable>strongest_run and stable>=(end-first+1)*.65:
+				strongest_run=stable
+				tail=end+1
+		var sustained:=tail-center>=23
 		seed=(seed*31+int(strength*500)+center)%65521
 		var lane:=seed%4
 		if lanes.size()>0:
@@ -2162,10 +2214,10 @@ static func map_beats(energy:PackedFloat32Array,flux:PackedFloat32Array,peak:flo
 		times.append(center*step)
 		previous=center
 		if sustained:
-			previous+=period
+			previous=tail
 			times.append(previous*step)
 		total+=period*step
-		tick=previous+period
+		tick=previous+13 if sustained else previous+period
 	if lanes.is_empty():return {}
 	# Very short clips still need three separate targets.
 	if lanes.size()<3 and energy.size()>=3:
